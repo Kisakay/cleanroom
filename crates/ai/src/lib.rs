@@ -16,6 +16,8 @@ use image::RgbImage;
 use sha2::{Digest, Sha256};
 
 #[cfg(feature = "onnx")]
+pub mod faces;
+#[cfg(feature = "onnx")]
 mod onnx;
 #[cfg(feature = "onnx")]
 pub use onnx::OnnxEmbedder;

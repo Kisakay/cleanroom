@@ -119,3 +119,26 @@ standard deviations, and only above a cut. On the same real library:
 The cut is 2.0, for precision. The counts are spread suspiciously evenly across labels (a relative rule gives every
 label its share), so the labels must be checked by eye on real photos before they are trusted; nothing is applied
 to the photos, a filter only shows them.
+
+## Faces (phase 4)
+
+Face models must be usable by everyone: InsightFace's detectors and ArcFace weights are licensed for non-commercial
+research only, so they are out. The pipeline uses two models from OpenCV Zoo (pinned revision, SHA-256 checked):
+**YuNet** (MIT, 230 KB) to detect faces and their five landmarks, and **SFace** (Apache 2.0, 39 MB) to embed each
+face, aligned onto the 112 × 112 five-point template, into 128 dimensions; two faces are the same person from a
+cosine similarity of 0.363 (OpenCV's threshold). Code: `crates/ai/src/faces.rs`.
+
+Measured read-only on the same real library (12,851 photos decoded with the long side at 960 px; aggregates only,
+nothing kept):
+
+- **Cost**: detection 7.0 ms and recognition 0.9 ms per photo on 4 threads; decoding (61 ms) dominates, so faces
+  should share the decoding pass of the search index. The whole library took 15 minutes.
+- **Detection**: 1,763 faces in 1,168 photos (9 %; the library holds many screenshots and downloads); 486 faces are
+  smaller than 40 px and are not recognised.
+- **Consistency**: the same face found again at 70 % size matched itself 98.3 % of the time (mean cosine 0.90).
+- **Bursts**: single-face photos taken within 5 seconds of each other matched 85.9 % of the time (198 pairs; some
+  bursts do change person).
+- **Far apart**: single-face photos taken more than a year apart matched 7.6 % of the time (3,000 pairs): an upper
+  bound on false matches, since the same people recur in a family library.
+- **Grouping**: 1,277 recognisable faces form 257 groups at the same threshold, 19 of them with 10 faces or more
+  (the four largest: 248, 166, 138, 106) and 168 single faces.

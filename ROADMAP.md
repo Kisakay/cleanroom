@@ -257,6 +257,12 @@ Catalogue changes: `embeddings(sha, model, vector BLOB, created)`, `labels(sha, 
 
 ## Phase 4: face recognition
 
+Progress on `next`: models chosen and measured. YuNet (MIT) detects faces and their landmarks, SFace (Apache 2.0)
+recognises them; InsightFace's models are excluded by their non-commercial licence. `cleanroom-ai` detects, aligns
+and embeds faces (8 ms per photo after decoding), and on a real library a face matched itself at another size 98 %
+of the time while photos taken years apart matched 7.6 % of the time (details in `dev/ai-spike`). Remaining: storing
+faces and grouping them into people, naming and merging people, a people filter, and the dashboard pages.
+
 Group the people in your library, name them, and use them everywhere: filters, smart albums, search.
 
 - **Detection**: find faces in every photo, with bounding box, landmarks and quality score. Tiny, blurred or
