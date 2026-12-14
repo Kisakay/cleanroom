@@ -9,7 +9,9 @@ use std::path::Path;
 use std::str::FromStr;
 
 use anyhow::{anyhow, Context, Result};
-use cleanroom_api::{LibraryStats, MediaItem, MediaPage, MediaQuery, Sort, DEFAULT_PAGE, MAX_PAGE};
+use cleanroom_api::{
+    Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, MediaQuery, Sort, DEFAULT_PAGE, MAX_PAGE,
+};
 use sqlx::any::AnyPoolOptions;
 use sqlx::migrate::Migrator;
 use sqlx::{AnyPool, Executor, FromRow, Row};
@@ -187,6 +189,119 @@ impl Store {
         let rows = items.bind(limit).bind(offset).fetch_all(&self.pool).await?;
         let total: i64 = count.fetch_one(&self.pool).await?.try_get(0)?;
         Ok(MediaPage { items: rows.into_iter().map(MediaItem::from).collect(), total, offset })
+    }
+}
+
+/// Columns of a job, as a literal so that queries built from it stay compile-time constants.
+macro_rules! job_select {
+    () => {
+        "SELECT id, kind, source, sensitivity, priority, state, created, started, finished, error, report FROM jobs"
+    };
+}
+
+impl Store {
+    // ------------------------------------------------------------------ jobs
+
+    /// Records a new queued job and returns it.
+    pub async fn create_job(&self, request: &JobRequest, created: &str) -> Result<Job> {
+        let id: i64 = sqlx::query(
+            "INSERT INTO jobs(kind, source, sensitivity, priority, state, created) VALUES($1, $2, $3, $4, $5, $6)
+             RETURNING id",
+        )
+        .bind(request.kind.as_str())
+        .bind(request.source.as_deref())
+        .bind(request.sensitivity.as_deref())
+        .bind(request.priority)
+        .bind(JobState::Queued.as_str())
+        .bind(created)
+        .fetch_one(&self.pool)
+        .await?
+        .try_get(0)?;
+        self.job(id).await?.ok_or_else(|| anyhow!("job {id} vanished"))
+    }
+
+    pub async fn job(&self, id: i64) -> Result<Option<Job>> {
+        let row = sqlx::query_as::<_, JobRow>(concat!(job_select!(), " WHERE id = $1"))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(Job::try_from).transpose()
+    }
+
+    /// Most recent jobs first.
+    pub async fn jobs(&self, limit: i64) -> Result<Vec<Job>> {
+        let rows = sqlx::query_as::<_, JobRow>(concat!(job_select!(), " ORDER BY id DESC LIMIT $1"))
+            .bind(limit.clamp(1, 1000))
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter().map(Job::try_from).collect()
+    }
+
+    /// Saves the state of a job. `started` and `finished` are kept when not given.
+    pub async fn update_job(&self, id: i64, state: JobState, started: Option<&str>, finished: Option<&str>,
+                            error: Option<&str>, report: Option<&str>) -> Result<()> {
+        sqlx::query(
+            "UPDATE jobs SET state = $1, started = COALESCE($2, started), finished = COALESCE($3, finished),
+                             error = COALESCE($4, error), report = COALESCE($5, report)
+             WHERE id = $6",
+        )
+        .bind(state.as_str())
+        .bind(started)
+        .bind(finished)
+        .bind(error)
+        .bind(report)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// At start-up: jobs left queued, running or paused by a previous run are marked interrupted.
+    pub async fn interrupt_unfinished_jobs(&self, now: &str) -> Result<u64> {
+        let done = sqlx::query(
+            "UPDATE jobs SET state = 'interrupted', finished = $1 WHERE state IN ('queued', 'running', 'paused')",
+        )
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected())
+    }
+}
+
+
+#[derive(FromRow)]
+struct JobRow {
+    id: i64,
+    kind: String,
+    source: Option<String>,
+    sensitivity: Option<String>,
+    priority: i64,
+    state: String,
+    created: String,
+    started: Option<String>,
+    finished: Option<String>,
+    error: Option<String>,
+    report: Option<String>,
+}
+
+impl TryFrom<JobRow> for Job {
+    type Error = anyhow::Error;
+
+    fn try_from(row: JobRow) -> Result<Self> {
+        Ok(Job {
+            id: row.id,
+            kind: JobKind::parse(&row.kind).ok_or_else(|| anyhow!("unknown job kind {}", row.kind))?,
+            source: row.source,
+            sensitivity: row.sensitivity,
+            priority: row.priority,
+            state: JobState::parse(&row.state).ok_or_else(|| anyhow!("unknown job state {}", row.state))?,
+            progress: None,
+            created: row.created,
+            started: row.started,
+            finished: row.finished,
+            error: row.error,
+            report: row.report,
+        })
     }
 }
 

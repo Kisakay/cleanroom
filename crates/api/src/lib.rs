@@ -106,3 +106,121 @@ pub struct LibraryStats {
 pub struct ApiError {
     pub error: String,
 }
+
+// --------------------------------------------------------------------------- jobs
+
+/// Work the server runs in the background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    /// Import a source folder. Sources are always kept: deleting them needs authentication (not available yet).
+    Import,
+    /// Dry run of an import: what would be copied, nothing written.
+    Simulate,
+    /// Integrity check of the whole library.
+    Verify,
+}
+
+/// `POST /api/v1/jobs`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobRequest {
+    pub kind: JobKind,
+    /// Source folder, for `import` and `simulate`.
+    pub source: Option<String>,
+    /// Duplicate detection: `exact`, `normal` (default) or `large`.
+    pub sensitivity: Option<String>,
+    /// Higher runs first; jobs of equal priority run in submission order. Default 0.
+    #[serde(default)]
+    pub priority: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Queued,
+    Running,
+    Paused,
+    Done,
+    Failed,
+    Cancelled,
+    /// The server stopped while the job was queued or running.
+    Interrupted,
+}
+
+impl JobState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobState::Queued => "queued",
+            JobState::Running => "running",
+            JobState::Paused => "paused",
+            JobState::Done => "done",
+            JobState::Failed => "failed",
+            JobState::Cancelled => "cancelled",
+            JobState::Interrupted => "interrupted",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [JobState::Queued, JobState::Running, JobState::Paused, JobState::Done, JobState::Failed,
+         JobState::Cancelled, JobState::Interrupted]
+            .into_iter()
+            .find(|state| state.as_str() == value)
+    }
+
+    /// Finished one way or another: nothing will change any more.
+    pub fn is_final(self) -> bool {
+        matches!(self, JobState::Done | JobState::Failed | JobState::Cancelled | JobState::Interrupted)
+    }
+}
+
+impl JobKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobKind::Import => "import",
+            JobKind::Simulate => "simulate",
+            JobKind::Verify => "verify",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [JobKind::Import, JobKind::Simulate, JobKind::Verify].into_iter().find(|kind| kind.as_str() == value)
+    }
+}
+
+/// Latest progress report of a running job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    pub phase: String,
+    pub current: u64,
+    pub total: u64,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    pub id: i64,
+    pub kind: JobKind,
+    pub source: Option<String>,
+    pub sensitivity: Option<String>,
+    pub priority: i64,
+    pub state: JobState,
+    pub progress: Option<Progress>,
+    pub created: String,
+    pub started: Option<String>,
+    pub finished: Option<String>,
+    pub error: Option<String>,
+    /// Engine report of a finished job (counts, warnings…), as JSON text.
+    pub report: Option<String>,
+}
+
+/// One message of `GET /api/v1/events` (Server-Sent Events, `data:` is this as JSON).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// A job was created or changed state.
+    Job { job: Job },
+    /// Progress of a running job.
+    Progress { id: i64, progress: Progress },
+    /// The library content changed (after an import, for example): reload what is displayed.
+    LibraryChanged,
+}

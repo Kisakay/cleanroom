@@ -36,6 +36,10 @@ directly on top of an API means building each of them once, not once for the des
 
 Groundwork that every later phase relies on.
 
+Progress on `next`: Cargo workspace, versioned schema, async store on SQLite and PostgreSQL, `axum` server, job
+queue with priorities, pause, cancel and persistent history, and live events over SSE are done. Remaining: moving
+the engine operations to async one by one.
+
 - **Cargo workspace.** Split the crate into `cleanroom-core` (engine, no UI), `cleanroom-server`, `cleanroom-cli`
   and `cleanroom-desktop`. The core stays a plain library that the other three call.
 - **Versioned schema migrations.** Replace the scattered `CREATE TABLE IF NOT EXISTS` calls with numbered migrations

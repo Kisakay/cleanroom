@@ -3,19 +3,26 @@
 //! Until authentication exists (roadmap phase 1), the server only accepts a loopback address: it is reachable
 //! from this computer and nowhere else.
 
+pub mod jobs;
+
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
-use axum::extract::{Query, State};
+use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{header, StatusCode};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use cleanroom_api::{ApiError, Health, LibraryStats, MediaPage, MediaQuery};
+use cleanroom_api::{ApiError, Health, Job, JobRequest, LibraryStats, MediaPage, MediaQuery};
 use cleanroom_store::Store;
+use jobs::Jobs;
 use serde::Deserialize;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::{Stream, StreamExt};
 
 /// Default address: loopback only.
 pub const DEFAULT_BIND: &str = "127.0.0.1:8740";
@@ -23,6 +30,7 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:8740";
 pub struct AppState {
     pub library: PathBuf,
     pub store: Store,
+    pub jobs: Arc<Jobs>,
 }
 
 /// Opens a library for serving: the engine upgrades it first (folder names, legacy schema), exactly as the
@@ -38,7 +46,8 @@ pub async fn open(library: &Path, database_url: Option<&str>) -> Result<AppState
         None => Store::open_library(&library).await?,
     };
     store.migrate().await?;
-    Ok(AppState { library, store })
+    let jobs = Jobs::start(library.clone(), store.clone()).await?;
+    Ok(AppState { library, store, jobs })
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -47,6 +56,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/stats", get(stats))
         .route("/api/v1/media", get(media))
         .route("/api/v1/thumbnail", get(thumbnail))
+        .route("/api/v1/jobs", get(list_jobs).post(submit_job))
+        .route("/api/v1/jobs/{id}", get(job))
+        .route("/api/v1/jobs/{id}/cancel", post(cancel_job))
+        .route("/api/v1/jobs/{id}/pause", post(pause_job))
+        .route("/api/v1/jobs/{id}/resume", post(resume_job))
+        .route("/api/v1/events", get(events))
         .with_state(state)
 }
 
@@ -131,6 +146,54 @@ async fn thumbnail(State(state): State<Arc<AppState>>, Query(query): Query<Thumb
     let bytes = tokio::fs::read(&file).await.map_err(anyhow::Error::from)?;
     Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=86400")], bytes)
         .into_response())
+}
+
+// ------------------------------------------------------------------ jobs and events
+
+#[derive(Deserialize)]
+struct JobsQuery {
+    limit: Option<i64>,
+}
+
+fn not_found() -> Failure {
+    Failure(StatusCode::NOT_FOUND, "Job not found".into())
+}
+
+async fn list_jobs(State(state): State<Arc<AppState>>, Query(query): Query<JobsQuery>) -> Result<Json<Vec<Job>>, Failure> {
+    Ok(Json(state.jobs.list(query.limit.unwrap_or(50)).await?))
+}
+
+async fn submit_job(State(state): State<Arc<AppState>>, Json(request): Json<JobRequest>)
+                    -> Result<(StatusCode, Json<Job>), Failure> {
+    let job = state.jobs.submit(request).await.map_err(|message| Failure(StatusCode::BAD_REQUEST, message))?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+async fn job(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<i64>) -> Result<Json<Job>, Failure> {
+    state.jobs.get(id).await?.map(Json).ok_or_else(not_found)
+}
+
+async fn cancel_job(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<i64>) -> Result<Json<Job>, Failure> {
+    state.jobs.cancel(id).await?.map(Json).ok_or_else(not_found)
+}
+
+async fn pause_job(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<i64>) -> Result<Json<Job>, Failure> {
+    state.jobs.pause(id, true).map(Json).ok_or_else(|| Failure(StatusCode::CONFLICT, "Only the running job can be paused".into()))
+}
+
+async fn resume_job(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<i64>) -> Result<Json<Job>, Failure> {
+    state.jobs.pause(id, false).map(Json).ok_or_else(|| Failure(StatusCode::CONFLICT, "Only the running job can be resumed".into()))
+}
+
+/// Live events (Server-Sent Events). A client that falls too far behind is told to reload.
+async fn events(State(state): State<Arc<AppState>>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+    let stream = BroadcastStream::new(state.jobs.subscribe()).map(|event| {
+        Ok(match event {
+            Ok(event) => SseEvent::default().json_data(&event).unwrap_or_else(|_| SseEvent::default().comment("skipped")),
+            Err(_) => SseEvent::default().event("lagged").data("reload"),
+        })
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 #[cfg(test)]

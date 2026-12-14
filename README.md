@@ -263,8 +263,21 @@ cargo run -p cleanroom-server -- --library /path/to/library
 curl http://127.0.0.1:8740/api/v1/stats
 ```
 
-It exposes `GET /api/v1/health`, `/api/v1/stats`, `/api/v1/media` (paged, filtered, sorted) and `/api/v1/thumbnail`.
-There is no authentication yet, so the server refuses to listen on anything but a loopback address.
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/health`, `/api/v1/stats` | Server status and library counters |
+| `GET /api/v1/media`, `/api/v1/thumbnail` | Paged, filtered, sorted gallery and cached thumbnails |
+| `GET`/`POST /api/v1/jobs`, `POST /api/v1/jobs/{id}/cancel\|pause\|resume` | Background jobs (import, simulate, verify) with priorities and a history that survives restarts |
+| `GET /api/v1/events` | Live job progress and library changes (Server-Sent Events) |
+
+```sh
+curl -X POST -H 'content-type: application/json' \
+     -d '{"kind": "import", "source": "/path/to/photos"}' http://127.0.0.1:8740/api/v1/jobs
+curl -N http://127.0.0.1:8740/api/v1/events
+```
+
+There is no authentication yet: the server refuses to listen on anything but a loopback address, and the jobs it
+accepts never delete anything (sources and archives are always kept).
 
 ## Roadmap
 

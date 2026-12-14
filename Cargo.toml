@@ -57,10 +57,11 @@ tray-icon = "0.20"
 windows-sys = "0.59"
 winapi-util = "0.1"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "any", "sqlite", "postgres", "migrate", "macros"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "fs"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "fs", "time", "sync"] }
 axum = "0.8"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+tokio-stream = { version = "0.1", features = ["sync"] }
 
 [profile.release]
 opt-level = 3
