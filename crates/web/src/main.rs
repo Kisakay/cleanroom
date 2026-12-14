@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use cleanroom_api::{
-    Album, ApiError, AuditEntry, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
+    Album, ApiError, AuditEntry, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
     SharedAlbum,
 };
 use gloo_net::http::{Request, Response};
@@ -432,10 +432,15 @@ fn Albums() -> impl IntoView {
                 </div>
             </form>
             {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+            <EventSuggestions on_accept=load />
             <div class="grid" style="margin-top:1rem">
                 {move || albums.get().into_iter().map(|album| {
                     let cover = album.cover.clone().map(|c| format!("/api/v1/thumbnail?path={}", query_encode(&c)));
-                    let label = format!("{} · {}", album.count, if album.kind == "smart" { "smart" } else { "items" });
+                    let label = match album.kind.as_str() {
+                        "smart" => format!("{} items · smart", album.count),
+                        "event" => format!("{} items · event", album.count),
+                        _ => format!("{} items", album.count),
+                    };
                     let chosen = album.clone();
                     view! {
                         <figure style="cursor:pointer" on:click=move |_| open.set(Some(chosen.clone()))>
@@ -859,5 +864,70 @@ fn Admin() -> impl IntoView {
                 </tbody>
             </table>
         </div>
+    }
+}
+
+// --------------------------------------------------------------------------- event suggestions
+
+#[component]
+fn EventSuggestions(on_accept: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
+    let suggestions = RwSignal::new(Vec::<EventSuggestion>::new());
+    let error = RwSignal::new(None::<String>);
+    spawn_local(async move {
+        match get::<Vec<EventSuggestion>>("/api/v1/suggestions/events").await {
+            Ok(list) => suggestions.set(list),
+            Err(message) => error.set(Some(message)),
+        }
+    });
+    let drop_suggestion = move |id: &str| suggestions.update(|list| list.retain(|s| s.id != id));
+    view! {
+        <Show when=move || !suggestions.get().is_empty() || error.get().is_some()>
+            <h2>"Suggested events"</h2>
+            <p class="muted">"Photos taken together, offered as albums. Nothing is created until you accept."</p>
+            {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+            <div class="grid">
+                {move || suggestions.get().into_iter().map(|suggestion| {
+                    let (name, set_name) = signal(suggestion.name.clone());
+                    let (accept_id, ignore_id) = (suggestion.id.clone(), suggestion.id.clone());
+                    let accept = move |_| {
+                        let id = accept_id.clone();
+                        let body = serde_json::json!({"id": id, "name": name.get_untracked()});
+                        spawn_local(async move {
+                            match post::<_, Album>("/api/v1/suggestions/events/accept", &body).await {
+                                Ok(_) => {
+                                    drop_suggestion(&id);
+                                    on_accept();
+                                }
+                                Err(message) => error.set(Some(message)),
+                            }
+                        });
+                    };
+                    let ignore = move |_| {
+                        let id = ignore_id.clone();
+                        spawn_local(async move {
+                            let request = Request::post("/api/v1/suggestions/events/ignore");
+                            match send_json(request, &serde_json::json!({"id": id})).await {
+                                Ok(()) => drop_suggestion(&id),
+                                Err(message) => error.set(Some(message)),
+                            }
+                        });
+                    };
+                    view! {
+                        <figure>
+                            <img src=thumbnail_url(&suggestion.cover) alt="" loading="lazy" />
+                            <figcaption>
+                                <input aria-label="Album name" style="width:100%" prop:value=name on:input=move |ev| set_name.set(event_target_value(&ev)) />
+                                <div class="muted">{format!("{} photos{}", suggestion.count, if suggestion.located { " · with places" } else { "" })}</div>
+                                <div class="row" style="margin-top:.4rem;flex-wrap:wrap">
+                                    <button on:click=accept>"Create album"</button>
+                                    <button class="secondary" on:click=ignore>"Ignore"</button>
+                                </div>
+                            </figcaption>
+                        </figure>
+                    }
+                }).collect_view()}
+            </div>
+            <h2>"Albums"</h2>
+        </Show>
     }
 }
