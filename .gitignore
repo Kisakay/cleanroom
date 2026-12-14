@@ -1,3 +1,4 @@
 /target/
 /crates/web/dist/
 /crates/web/target/
+/dev/ai-spike/target/
