@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use cleanroom_api::{
-    Album, ApiError, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
+    Album, ApiError, AuditEntry, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
     SharedAlbum,
 };
 use gloo_net::http::{Request, Response};
@@ -52,13 +52,33 @@ async fn post<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> Result<
     response.json().await.map_err(|e| e.to_string())
 }
 
+/// A change whose answer has no body (204).
+async fn send_json<B: Serialize>(request: gloo_net::http::RequestBuilder, body: &B) -> Result<(), String> {
+    let response = request.header(WEB_HEADER, "1").json(body).map_err(|e| e.to_string())?.send().await
+        .map_err(|e| e.to_string())?;
+    if response.ok() { Ok(()) } else { Err(failure(response).await) }
+}
+
+async fn delete(url: &str) -> Result<(), String> {
+    let response = Request::delete(url).header(WEB_HEADER, "1").send().await.map_err(|e| e.to_string())?;
+    if response.ok() { Ok(()) } else { Err(failure(response).await) }
+}
+
 async fn post_empty(url: &str) -> Result<(), String> {
     let response = Request::post(url).header(WEB_HEADER, "1").send().await.map_err(|e| e.to_string())?;
     if response.ok() { Ok(()) } else { Err(failure(response).await) }
 }
 
-fn gigabytes(bytes: i64) -> String {
-    format!("{:.1} GB", bytes as f64 / 1e9)
+/// A size for people: 812 KB, 3.4 MB, 120.5 GB.
+fn human_size(bytes: i64) -> String {
+    let bytes = bytes.max(0) as f64;
+    match bytes {
+        b if b >= 1e12 => format!("{:.2} TB", b / 1e12),
+        b if b >= 1e9 => format!("{:.1} GB", b / 1e9),
+        b if b >= 1e6 => format!("{:.1} MB", b / 1e6),
+        b if b >= 1e3 => format!("{:.0} KB", b / 1e3),
+        b => format!("{b} B"),
+    }
 }
 
 // --------------------------------------------------------------------------- app
@@ -68,6 +88,9 @@ enum Page {
     Dashboard,
     Gallery,
     Albums,
+    Review,
+    Storage,
+    Admin,
 }
 
 #[component]
@@ -162,7 +185,8 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
     view! {
         <header>
             <div class="brand">"clean"<span>"room"</span></div>
-            <nav>{tab(Page::Dashboard, "Dashboard")}{tab(Page::Gallery, "Gallery")}{tab(Page::Albums, "Albums")}</nav>
+            <nav>{tab(Page::Dashboard, "Dashboard")}{tab(Page::Gallery, "Gallery")}{tab(Page::Albums, "Albums")}{tab(Page::Review, "Review")}{tab(Page::Storage, "Storage")}
+                {move || me.get().is_some_and(|m| m.scopes.contains(&Scope::Admin)).then(|| tab(Page::Admin, "Admin"))}</nav>
             <span class="muted">{move || me.get().map(|m| m.user.username).unwrap_or_default()}</span>
             <button class="secondary" on:click=sign_out>"Sign out"</button>
         </header>
@@ -171,6 +195,9 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
                 Page::Dashboard => view! { <Dashboard /> }.into_any(),
                 Page::Gallery => view! { <Gallery /> }.into_any(),
                 Page::Albums => view! { <Albums /> }.into_any(),
+                Page::Review => view! { <Review /> }.into_any(),
+                Page::Storage => view! { <StoragePage /> }.into_any(),
+                Page::Admin => view! { <Admin /> }.into_any(),
             }}
         </main>
     }
@@ -249,7 +276,7 @@ fn Dashboard() -> impl IntoView {
                 <div class="card stat"><strong>{s.media}</strong><span>"items"</span></div>
                 <div class="card stat"><strong>{s.images}</strong><span>"photos"</span></div>
                 <div class="card stat"><strong>{s.videos}</strong><span>"videos"</span></div>
-                <div class="card stat"><strong>{gigabytes(s.bytes)}</strong><span>"on disk"</span></div>
+                <div class="card stat"><strong>{human_size(s.bytes)}</strong><span>"on disk"</span></div>
                 <div class="card stat"><strong>{s.undated}</strong><span>"undated"</span></div>
                 <div class="card stat"><strong>{s.pending_review}</strong><span>"pairs to review"</span></div>
             </div>
@@ -263,6 +290,7 @@ fn Dashboard() -> impl IntoView {
             </div>
             <button on:click=move |_| start(JobKind::Import) disabled=move || folder.get().trim().is_empty()>"Import"</button>
             <button class="secondary" on:click=move |_| start(JobKind::Verify)>"Check integrity"</button>
+            <button class="secondary" on:click=move |_| start(JobKind::Scan)>"Find near-duplicates"</button>
         </div>
         {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
         <h2><span class:live=move || live.get()>"Jobs"</span></h2>
@@ -582,5 +610,254 @@ fn SharedView(token: String) -> impl IntoView {
                 }).collect_view()}
             </div>
         </main>
+    }
+}
+
+// --------------------------------------------------------------------------- duplicate review
+
+fn thumbnail_url(path: &str) -> String {
+    format!("/api/v1/thumbnail?path={}", query_encode(path))
+}
+
+#[component]
+fn Review() -> impl IntoView {
+    let pairs = RwSignal::new(None::<Vec<DuplicatePair>>);
+    let error = RwSignal::new(None::<String>);
+    let load = move || spawn_local(async move {
+        match get::<Vec<DuplicatePair>>("/api/v1/duplicates").await {
+            Ok(list) => pairs.set(Some(list)),
+            Err(message) => error.set(Some(message)),
+        }
+    });
+    load();
+    let decide = move |id: i64, action: &'static str| spawn_local(async move {
+        let request = Request::post(&format!("/api/v1/duplicates/{id}"));
+        match send_json(request, &serde_json::json!({"action": action})).await {
+            Ok(()) => pairs.update(|list| if let Some(list) = list { list.retain(|p| p.id != id) }),
+            Err(message) => error.set(Some(message)),
+        }
+    });
+    view! {
+        <h1>"Review near-duplicates"</h1>
+        <p class="muted">"The copy set aside goes to the duplicates folder: nothing is deleted. Run \"Find near-duplicates\" from the dashboard to look for more."</p>
+        {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+        {move || pairs.get().map(|list| if list.is_empty() {
+            view! { <p class="card">"Nothing to review."</p> }.into_any()
+        } else {
+            list.into_iter().map(|pair| {
+                let id = pair.id;
+                let side = |path: String, size: u64, dims: (u32, u32), title: &'static str| view! {
+                    <figure>
+                        <img src=thumbnail_url(&path) alt="" loading="lazy" />
+                        <figcaption><strong>{title}</strong>" "{format!("{}×{} · {}", dims.0, dims.1, human_size(size as i64))}<br />
+                            <span class="muted">{path}</span></figcaption>
+                    </figure>
+                };
+                view! {
+                    <div class="card" style="margin-bottom:1rem">
+                        <p><strong>{pair.label.clone()}</strong></p>
+                        <div class="grid">
+                            {side(pair.keep_path.clone(), pair.keep_size, pair.keep_dims, "Keep")}
+                            {side(pair.other_path.clone(), pair.other_size, pair.other_dims, "Set aside")}
+                        </div>
+                        <div class="row" style="margin-top:.5rem">
+                            <button on:click=move |_| decide(id, "confirm")>"Keep the first"</button>
+                            <button class="secondary" on:click=move |_| decide(id, "swap")>"Keep the second"</button>
+                            <button class="secondary" on:click=move |_| decide(id, "both")>"Not duplicates"</button>
+                        </div>
+                    </div>
+                }
+            }).collect_view().into_any()
+        })}
+    }
+}
+
+// --------------------------------------------------------------------------- storage
+
+#[component]
+fn StoragePage() -> impl IntoView {
+    let storage = RwSignal::new(None::<Storage>);
+    let error = RwSignal::new(None::<String>);
+    spawn_local(async move {
+        match get::<Storage>("/api/v1/storage").await {
+            Ok(value) => storage.set(Some(value)),
+            Err(message) => error.set(Some(message)),
+        }
+    });
+    let table = |title: &'static str, lines: Vec<cleanroom_api::StorageLine>| {
+        let largest = lines.iter().map(|l| l.bytes).max().unwrap_or(1).max(1);
+        view! {
+            <h2>{title}</h2>
+            <div class="card">
+                <table>
+                    <thead><tr><th></th><th>"Files"</th><th>"Size"</th><th></th></tr></thead>
+                    <tbody>
+                        {lines.into_iter().map(|line| view! {
+                            <tr>
+                                <td>{line.label}</td>
+                                <td>{line.count}</td>
+                                <td>{human_size(line.bytes)}</td>
+                                <td style="width:40%"><progress max=largest value=line.bytes></progress></td>
+                            </tr>
+                        }).collect_view()}
+                    </tbody>
+                </table>
+            </div>
+        }
+    };
+    view! {
+        <h1>"Storage"</h1>
+        {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+        {move || storage.get().map(|s| view! {
+            {table("By kind", s.by_kind)}
+            {table("By year", s.by_year)}
+            {table("By camera", s.by_camera)}
+        })}
+    }
+}
+
+// --------------------------------------------------------------------------- administration
+
+#[component]
+fn Admin() -> impl IntoView {
+    let users = RwSignal::new(Vec::<UserInfo>::new());
+    let devices = RwSignal::new(Vec::<DeviceInfo>::new());
+    let audit = RwSignal::new(Vec::<AuditEntry>::new());
+    let error = RwSignal::new(None::<String>);
+    let load = move || spawn_local(async move {
+        let result = async {
+            users.set(get("/api/v1/auth/users").await?);
+            devices.set(get("/api/v1/auth/devices").await?);
+            audit.set(get("/api/v1/auth/audit").await?);
+            Ok::<_, String>(())
+        }.await;
+        if let Err(message) = result {
+            error.set(Some(message));
+        }
+    });
+    load();
+    let (name, set_name) = signal(String::new());
+    let (password, set_password) = signal(String::new());
+    let (role, set_role) = signal("member".to_string());
+    let create = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let body = serde_json::json!({"username": name.get_untracked(), "password": password.get_untracked(), "role": role.get_untracked()});
+        spawn_local(async move {
+            match post::<_, UserInfo>("/api/v1/auth/users", &body).await {
+                Ok(_) => {
+                    set_name.set(String::new());
+                    set_password.set(String::new());
+                    error.set(None);
+                    load();
+                }
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
+    let act = move |url: String| spawn_local(async move {
+        match post_empty(&url).await {
+            Ok(()) => load(),
+            Err(message) => error.set(Some(message)),
+        }
+    });
+    let revoke = move |id: i64| spawn_local(async move {
+        match delete(&format!("/api/v1/auth/devices/{id}")).await {
+            Ok(()) => load(),
+            Err(message) => error.set(Some(message)),
+        }
+    });
+    let who = move |id: Option<i64>| id.and_then(|id| users.get().into_iter().find(|u| u.user.id == id)).map(|u| u.user.username)
+        .unwrap_or_else(|| "—".into());
+    view! {
+        <h1>"Administration"</h1>
+        {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+        <h2>"Accounts"</h2>
+        <form class="card row" on:submit=create>
+            <div>
+                <label for="new-user">"Username"</label>
+                <input id="new-user" required autocomplete="off" prop:value=name on:input=move |ev| set_name.set(event_target_value(&ev)) />
+            </div>
+            <div>
+                <label for="new-password">"Password (12 characters or more)"</label>
+                <input id="new-password" type="password" required autocomplete="new-password" prop:value=password
+                       on:input=move |ev| set_password.set(event_target_value(&ev)) />
+            </div>
+            <div style="flex:0;min-width:140px">
+                <label for="new-role">"Role"</label>
+                <select id="new-role" on:change=move |ev| set_role.set(event_target_value(&ev))>
+                    <option value="member" selected>"Member"</option>
+                    <option value="guest">"Guest"</option>
+                    <option value="admin">"Admin"</option>
+                </select>
+            </div>
+            <button type="submit">"Create account"</button>
+        </form>
+        <div class="card">
+            <table>
+                <thead><tr><th>"User"</th><th>"Role"</th><th>"Two-factor"</th><th>"State"</th><th></th></tr></thead>
+                <tbody>
+                    {move || users.get().into_iter().map(|info| {
+                        let id = info.user.id;
+                        let owner = info.user.role == "owner";
+                        let (label, url) = if info.disabled { ("Enable", "enable") } else { ("Disable", "disable") };
+                        view! {
+                            <tr>
+                                <td>{info.user.username}</td>
+                                <td>{info.user.role}</td>
+                                <td>{if info.user.totp_enabled { "on" } else { "off" }}</td>
+                                <td>{if info.disabled { "disabled" } else { "active" }}</td>
+                                <td>{(!owner).then(|| view! {
+                                    <button class="secondary" on:click=move |_| act(format!("/api/v1/auth/users/{id}/{url}"))>{label}</button>
+                                })}</td>
+                            </tr>
+                        }
+                    }).collect_view()}
+                </tbody>
+            </table>
+        </div>
+        <h2>"Your devices"</h2>
+        <div class="card">
+            {move || if devices.get().is_empty() {
+                view! { <p class="muted">"No device enrolled yet: signing in with the cleanroom command line enrols the computer."</p> }.into_any()
+            } else {
+                view! {
+                    <table>
+                        <thead><tr><th>"Device"</th><th>"Fingerprint"</th><th>"Last used"</th><th></th></tr></thead>
+                        <tbody>
+                            {devices.get().into_iter().map(|device| {
+                                let id = device.id;
+                                view! {
+                                    <tr>
+                                        <td>{device.name}</td>
+                                        <td><code>{device.fingerprint.chars().take(16).collect::<String>()}</code></td>
+                                        <td>{device.last_used.unwrap_or_else(|| "never".into())}</td>
+                                        <td>{match device.revoked {
+                                            Some(at) => view! { <span class="muted">{format!("revoked {at}")}</span> }.into_any(),
+                                            None => view! { <button class="secondary" on:click=move |_| revoke(id)>"Revoke"</button> }.into_any(),
+                                        }}</td>
+                                    </tr>
+                                }
+                            }).collect_view()}
+                        </tbody>
+                    </table>
+                }.into_any()
+            }}
+        </div>
+        <h2>"Audit log"</h2>
+        <div class="card">
+            <table>
+                <thead><tr><th>"When"</th><th>"Who"</th><th>"What"</th><th>"Detail"</th></tr></thead>
+                <tbody>
+                    {move || audit.get().into_iter().map(|entry| view! {
+                        <tr>
+                            <td>{entry.at}</td>
+                            <td>{who(entry.user_id)}</td>
+                            <td>{entry.action}</td>
+                            <td class="muted">{entry.detail.unwrap_or_default()}</td>
+                        </tr>
+                    }).collect_view()}
+                </tbody>
+            </table>
+        </div>
     }
 }

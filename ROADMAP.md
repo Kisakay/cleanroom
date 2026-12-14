@@ -49,9 +49,10 @@ system keyring. Roles are done as well: administrators create admin (owner only)
 disable and re-enable them (sessions end at once), and everyone can change their password (other sessions end).
 The web dashboard has started too: Leptos (chosen over Dioxus, whose current release is an alpha, and over egui on
 WebAssembly, whose canvas rendering is poor for accessibility), served by `cleanroomd --web`, with sign-in
-(password and TOTP), library counters, live job progress over SSE, a job launcher and the gallery; checked in
-headless Chromium. Remaining: share links (with the albums of phase 2), the remote picker in the desktop app, and
-the rest of the dashboard (duplicate review, storage, tools, accounts and devices, audit log).
+(password and TOTP), library counters, live job progress over SSE, a job launcher (import, integrity check,
+near-duplicate scan), the gallery, albums and share links, near-duplicate review side by side, a storage
+breakdown (by kind, year and camera), and an administration page (accounts, devices, audit log); checked in
+headless Chromium. Remaining: the remote picker in the desktop app.
 
 - **Cargo workspace.** Split the crate into `cleanroom-core` (engine, no UI), `cleanroom-server`, `cleanroom-cli`
   and `cleanroom-desktop`. The core stays a plain library that the other three call.
@@ -173,8 +174,8 @@ Progress on `next`: the server side is done. Albums are listed by name, newest, 
 items are sorted by date (either way), by name, or by hand; covers; smart albums (saved searches on kind,
 rating, favourite, camera, tag and period) that follow the library; and read-only share links (1 to 365 days,
 optional Argon2id password with lockout, revocable, only the SHA-256 of the token stored, opening one album and
-its thumbnails and nothing else). Remaining: automatic event albums, the albums pages of the web dashboard and of
-the desktop app.
+its thumbnails and nothing else). The web dashboard has its albums pages and the public page of a share link
+(`/s/<token>`). Remaining: automatic event albums, and albums in the desktop app.
 
 What exists today: albums with a name and a set of photos.
 
