@@ -5,6 +5,7 @@
 //! PostgreSQL would otherwise widen an aggregate to `numeric`. Each backend has its own migrations
 //! (`migrations/sqlite`, `migrations/postgres`); version 1 is the Cleanroom 3.0 schema.
 
+pub mod albums;
 pub mod auth;
 
 use std::path::Path;
@@ -309,7 +310,7 @@ impl TryFrom<JobRow> for Job {
 
 /// Row of the media table, as both databases return it.
 #[derive(FromRow)]
-struct MediaRow {
+pub(crate) struct MediaRow {
     path: String,
     kind: Option<String>,
     size: Option<i64>,

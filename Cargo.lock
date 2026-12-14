@@ -1158,6 +1158,7 @@ dependencies = [
  "anyhow",
  "cleanroom-api",
  "fastrand",
+ "serde_json",
  "sqlx",
  "tempfile",
  "tokio",

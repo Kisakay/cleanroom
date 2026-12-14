@@ -79,7 +79,7 @@ impl AuthState {
         Ok(Self { server_id, failures: Mutex::default(), dummy_hash })
     }
 
-    fn locked(&self, key: &str) -> bool {
+    pub(crate) fn locked(&self, key: &str) -> bool {
         let mut failures = self.failures.lock().unwrap();
         match failures.get(key) {
             Some((_, Some(until))) if Instant::now() < *until => true,
@@ -91,7 +91,7 @@ impl AuthState {
         }
     }
 
-    fn failed(&self, key: &str) {
+    pub(crate) fn failed(&self, key: &str) {
         let mut failures = self.failures.lock().unwrap();
         let entry = failures.entry(key.to_string()).or_insert((0, None));
         entry.0 += 1;
@@ -100,7 +100,7 @@ impl AuthState {
         }
     }
 
-    fn succeeded(&self, key: &str) {
+    pub(crate) fn succeeded(&self, key: &str) {
         self.failures.lock().unwrap().remove(key);
     }
 }

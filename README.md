@@ -280,7 +280,9 @@ it, so that the first person to reach the server cannot take it over.
 | `GET /api/v1/media`, `/api/v1/thumbnail` | Paged, filtered, sorted gallery and cached thumbnails |
 | `GET`/`POST /api/v1/jobs`, `POST /api/v1/jobs/{id}/cancel\|pause\|resume` | Background jobs (import, simulate, verify) with priorities and a history that survives restarts |
 | `GET /api/v1/events` | Live job progress and library changes (Server-Sent Events) |
-| `/api/v1/auth/*` | Setup, sign-in, two-factor, devices, challenges and the audit log |
+| `/api/v1/auth/*` | Setup, sign-in, two-factor, devices, challenges, accounts and the audit log |
+| `/api/v1/albums*`, `/api/v1/shares/*` | Albums (manual and smart), their order, cover and items; share links |
+| `GET /api/v1/shared/{token}` | Public, read-only view of a shared album (with its thumbnails) |
 
 ```sh
 curl -X POST -H 'content-type: application/json' \

@@ -169,6 +169,13 @@ PostgreSQL.
 
 ## Phase 2: albums
 
+Progress on `next`: the server side is done. Albums are listed by name, newest, oldest, size or a manual order;
+items are sorted by date (either way), by name, or by hand; covers; smart albums (saved searches on kind,
+rating, favourite, camera, tag and period) that follow the library; and read-only share links (1 to 365 days,
+optional Argon2id password with lockout, revocable, only the SHA-256 of the token stored, opening one album and
+its thumbnails and nothing else). Remaining: automatic event albums, the albums pages of the web dashboard and of
+the desktop app.
+
 What exists today: albums with a name and a set of photos.
 
 - **Sorting albums**: by name, date of the newest or oldest photo, number of items, or a manual order (drag and drop).

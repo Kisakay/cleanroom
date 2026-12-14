@@ -393,3 +393,133 @@ pub struct DeviceLogin {
     pub nonce: String,
     pub signature: String,
 }
+
+// --------------------------------------------------------------------------- albums and sharing
+
+/// Order of the items inside an album.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumSort {
+    #[default]
+    DateAsc,
+    DateDesc,
+    Name,
+    /// The order set by hand (drag and drop).
+    Manual,
+}
+
+impl AlbumSort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AlbumSort::DateAsc => "date_asc",
+            AlbumSort::DateDesc => "date_desc",
+            AlbumSort::Name => "name",
+            AlbumSort::Manual => "manual",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        [AlbumSort::DateAsc, AlbumSort::DateDesc, AlbumSort::Name, AlbumSort::Manual]
+            .into_iter()
+            .find(|sort| sort.as_str() == value)
+            .unwrap_or_default()
+    }
+}
+
+/// Order of the album list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumOrder {
+    #[default]
+    Name,
+    /// Albums whose newest item is the most recent first.
+    Newest,
+    Oldest,
+    /// Largest first.
+    Count,
+    /// The order set by hand.
+    Manual,
+}
+
+/// Saved search of a smart album: every condition given must hold.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartRules {
+    pub kind: Option<MediaKind>,
+    pub min_rating: Option<i64>,
+    pub favorite: Option<bool>,
+    /// Exact camera name, as listed in the gallery filters.
+    pub camera: Option<String>,
+    /// One tag.
+    pub tag: Option<String>,
+    /// `YYYY` or `YYYY-MM`.
+    pub period: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Album {
+    pub id: i64,
+    pub name: String,
+    /// `manual` or `smart`.
+    pub kind: String,
+    pub rules: Option<SmartRules>,
+    pub sort: AlbumSort,
+    pub cover: Option<String>,
+    pub parent_id: Option<i64>,
+    pub position: Option<i64>,
+    pub count: i64,
+    /// Capture dates of the oldest and newest dated items.
+    pub first: Option<String>,
+    pub last: Option<String>,
+}
+
+/// `POST /api/v1/albums`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateAlbum {
+    pub name: String,
+    /// Present for a smart album.
+    pub rules: Option<SmartRules>,
+    pub parent_id: Option<i64>,
+}
+
+/// `PATCH /api/v1/albums/{id}`: only the fields given change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateAlbum {
+    pub name: Option<String>,
+    pub sort: Option<AlbumSort>,
+    pub cover: Option<String>,
+    pub position: Option<i64>,
+    pub rules: Option<SmartRules>,
+}
+
+/// Paths of media in the library (`dedup/…`), to add, remove or put in order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumPaths {
+    pub paths: Vec<String>,
+}
+
+/// `POST /api/v1/albums/{id}/shares`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateShare {
+    /// 1 to 365 days.
+    pub days: i64,
+    pub password: Option<String>,
+}
+
+/// A share link. `token` is only filled in the answer to its creation: the server keeps its hash only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Share {
+    pub id: i64,
+    pub album_id: i64,
+    pub token: Option<String>,
+    pub expires: String,
+    pub has_password: bool,
+    pub revoked: Option<String>,
+}
+
+/// `GET /api/v1/shared/{token}`: what a visitor of a share link sees.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SharedAlbum {
+    pub name: String,
+    pub items: Vec<MediaItem>,
+    pub expires: String,
+}

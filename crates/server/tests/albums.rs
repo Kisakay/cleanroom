@@ -1,0 +1,183 @@
+//! Albums (manual and smart), their order and cover, and read-only share links, on a real imported library.
+
+mod support;
+
+use axum::http::StatusCode;
+use cleanroom_api::{Album, MediaPage, Share, SharedAlbum};
+use cleanroom_testkit::*;
+use serde_json::json;
+use support::*;
+
+const A: &str = "dedup/2023/05/a.jpg";
+const B: &str = "dedup/2024/07/b.jpg";
+const C: &str = "dedup/2025/01/c.jpg";
+
+async fn library() -> (Env, axum::Router, String) {
+    let env = Env::new();
+    for (seed, name, date) in [(11, "a.jpg", "2023:05:01 10:00:00"), (12, "b.jpg", "2024:07:14 10:00:00"),
+                               (13, "c.jpg", "2025:01:02 10:00:00")] {
+        save_jpeg(&scene(seed), &env.source.join(name), 90, Some(&exif(date)));
+    }
+    assert_eq!(run(&env.library, &env.source)["unique"], 3);
+    cleanroom_core::catalog::Catalog::open(&env.library).unwrap().refresh(None, None, None).unwrap();
+    let (state, router) = app(&env.library).await;
+    let token = owner_token(&router, &state).await;
+    (env, router, token)
+}
+
+async fn json<T: serde::de::DeserializeOwned>(router: &axum::Router, method: &str, uri: &str, token: Option<&str>,
+                                              body: Option<serde_json::Value>) -> (StatusCode, Option<T>) {
+    let (status, _, bytes) = send(router, method, uri, token, body).await;
+    (status, serde_json::from_slice(&bytes).ok())
+}
+
+fn paths(page: &MediaPage) -> Vec<&str> {
+    page.items.iter().map(|m| m.path.as_str()).collect()
+}
+
+#[tokio::test]
+async fn manual_albums_order_cover_and_items() {
+    let (_env, router, token) = library().await;
+    let t = Some(token.as_str());
+    let (status, album) = json::<Album>(&router, "POST", "/api/v1/albums", t, Some(json!({"name": "Holidays"}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = album.unwrap().id;
+    let (status, _) = json::<Album>(&router, "POST", "/api/v1/albums", t, Some(json!({"name": "holidays"}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "names are unique, whatever the case");
+
+    let (_, album) = json::<Album>(&router, "POST", &format!("/api/v1/albums/{id}/items"), t,
+                                   Some(json!({"paths": [C, A, B, "dedup/nope.jpg"]}))).await;
+    let album = album.unwrap();
+    assert_eq!(album.count, 3, "unknown paths are ignored");
+    assert_eq!((album.first.as_deref().map(|d| &d[..7]), album.last.as_deref().map(|d| &d[..7])),
+               (Some("2023-05"), Some("2025-01")));
+
+    let (_, page) = json::<MediaPage>(&router, "GET", &format!("/api/v1/albums/{id}/items"), t, None).await;
+    assert_eq!(paths(&page.unwrap()), [A, B, C], "oldest first by default");
+    json::<Album>(&router, "PATCH", &format!("/api/v1/albums/{id}"), t, Some(json!({"sort": "date_desc"}))).await;
+    let (_, page) = json::<MediaPage>(&router, "GET", &format!("/api/v1/albums/{id}/items"), t, None).await;
+    assert_eq!(paths(&page.unwrap()), [C, B, A]);
+    let (_, album) = json::<Album>(&router, "POST", &format!("/api/v1/albums/{id}/order"), t,
+                                   Some(json!({"paths": [B, C]}))).await;
+    assert_eq!(album.unwrap().sort, cleanroom_api::AlbumSort::Manual);
+    let (_, page) = json::<MediaPage>(&router, "GET", &format!("/api/v1/albums/{id}/items"), t, None).await;
+    assert_eq!(paths(&page.unwrap()), [B, C, A], "the order set by hand, the rest after");
+
+    let (status, _) = json::<Album>(&router, "PATCH", &format!("/api/v1/albums/{id}"), t,
+                                    Some(json!({"cover": "dedup/elsewhere.jpg"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the cover must be in the album");
+    let (_, album) = json::<Album>(&router, "PATCH", &format!("/api/v1/albums/{id}"), t,
+                                   Some(json!({"cover": B, "name": "Summer"}))).await;
+    let album = album.unwrap();
+    assert_eq!((album.cover.as_deref(), album.name.as_str()), (Some(B), "Summer"));
+
+    let (_, album) = json::<Album>(&router, "POST", &format!("/api/v1/albums/{id}/items/remove"), t,
+                                   Some(json!({"paths": [A]}))).await;
+    assert_eq!(album.unwrap().count, 2);
+    let (status, _, _) = send(&router, "DELETE", &format!("/api/v1/albums/{id}"), t, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = json::<Vec<Album>>(&router, "GET", "/api/v1/albums", t, None).await;
+    assert!(list.unwrap().is_empty());
+    let (_, stats) = json::<cleanroom_api::LibraryStats>(&router, "GET", "/api/v1/stats", t, None).await;
+    assert_eq!(stats.unwrap().media, 3, "removing an album never removes photos");
+}
+
+#[tokio::test]
+async fn smart_albums_follow_their_search_and_list_orders() {
+    let (_env, router, token) = library().await;
+    let t = Some(token.as_str());
+    let (_, recent) = json::<Album>(&router, "POST", "/api/v1/albums", t,
+                                    Some(json!({"name": "Since 2024", "rules": {"kind": "image", "period": "202"}}))).await;
+    let recent = recent.unwrap();
+    assert_eq!((recent.kind.as_str(), recent.count), ("smart", 3));
+    let (_, only_2024) = json::<Album>(&router, "PATCH", &format!("/api/v1/albums/{}", recent.id), t,
+                                       Some(json!({"rules": {"period": "2024"}}))).await;
+    assert_eq!(only_2024.unwrap().count, 1);
+    let (_, page) = json::<MediaPage>(&router, "GET", &format!("/api/v1/albums/{}/items", recent.id), t, None).await;
+    assert_eq!(paths(&page.unwrap()), [B]);
+    let (status, _) = json::<Album>(&router, "POST", &format!("/api/v1/albums/{}/items", recent.id), t,
+                                    Some(json!({"paths": [A]}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a smart album is edited through its rules");
+
+    let (_, big) = json::<Album>(&router, "POST", "/api/v1/albums", t, Some(json!({"name": "Alpha"}))).await;
+    json::<Album>(&router, "POST", &format!("/api/v1/albums/{}/items", big.unwrap().id), t,
+                  Some(json!({"paths": [A, B]}))).await;
+    let names = |list: Vec<Album>| list.into_iter().map(|a| a.name).collect::<Vec<_>>();
+    let (_, by_name) = json::<Vec<Album>>(&router, "GET", "/api/v1/albums?order=name", t, None).await;
+    assert_eq!(names(by_name.unwrap()), ["Alpha", "Since 2024"]);
+    let (_, by_count) = json::<Vec<Album>>(&router, "GET", "/api/v1/albums?order=count", t, None).await;
+    assert_eq!(names(by_count.unwrap()), ["Alpha", "Since 2024"]);
+    let (_, newest) = json::<Vec<Album>>(&router, "GET", "/api/v1/albums?order=newest", t, None).await;
+    assert_eq!(names(newest.unwrap()), ["Alpha", "Since 2024"], "both end in 2024");
+}
+
+#[tokio::test]
+async fn guests_look_but_do_not_touch() {
+    let (_env, router, token) = library().await;
+    send(&router, "POST", "/api/v1/auth/users", Some(&token),
+         Some(json!({"username": "guest", "password": "guest password!", "role": "guest"}))).await;
+    let (_, _, body) = send(&router, "POST", "/api/v1/auth/login", None,
+                            Some(json!({"username": "guest", "password": "guest password!"}))).await;
+    let guest: cleanroom_api::SessionToken = serde_json::from_slice(&body).unwrap();
+    let g = Some(guest.token.as_str());
+    assert_eq!(send(&router, "GET", "/api/v1/albums", g, None).await.0, StatusCode::OK);
+    assert_eq!(send(&router, "POST", "/api/v1/albums", g, Some(json!({"name": "Mine"}))).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn share_links_open_one_album_read_only() {
+    let (_env, router, token) = library().await;
+    let t = Some(token.as_str());
+    let (_, album) = json::<Album>(&router, "POST", "/api/v1/albums", t, Some(json!({"name": "Wedding"}))).await;
+    let id = album.unwrap().id;
+    json::<Album>(&router, "POST", &format!("/api/v1/albums/{id}/items"), t, Some(json!({"paths": [A, B]}))).await;
+
+    let (status, _) = json::<Share>(&router, "POST", &format!("/api/v1/albums/{id}/shares"), t, Some(json!({"days": 0}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, share) = json::<Share>(&router, "POST", &format!("/api/v1/albums/{id}/shares"), t,
+                                        Some(json!({"days": 7}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let share = share.unwrap();
+    let link = share.token.clone().expect("the token is shown at creation");
+    let (_, listed) = json::<Vec<Share>>(&router, "GET", &format!("/api/v1/albums/{id}/shares"), t, None).await;
+    assert!(listed.unwrap()[0].token.is_none(), "and never again");
+
+    // A visitor without an account.
+    let (status, shared) = json::<SharedAlbum>(&router, "GET", &format!("/api/v1/shared/{link}"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let shared = shared.unwrap();
+    assert_eq!((shared.name.as_str(), shared.items.len()), ("Wedding", 2));
+    let (status, kind, _) = send(&router, "GET", &format!("/api/v1/shared/{link}/thumbnail?path={A}"), None, None).await;
+    assert_eq!((status, kind.as_str()), (StatusCode::OK, "image/jpeg"));
+    let (status, _, _) = send(&router, "GET", &format!("/api/v1/shared/{link}/thumbnail?path={C}"), None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "photos outside the album stay private");
+    let (status, _, _) = send(&router, "GET", &format!("/api/v1/shared/{link}/thumbnail?path=../../etc/passwd"), None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(send(&router, "GET", "/api/v1/stats", None, None).await.0, StatusCode::UNAUTHORIZED,
+               "a link opens nothing else");
+    assert_eq!(send(&router, "GET", "/api/v1/shared/not-a-token", None, None).await.0, StatusCode::NOT_FOUND);
+
+    let (status, _, _) = send(&router, "POST", &format!("/api/v1/shares/{}/revoke", share.id), t, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(send(&router, "GET", &format!("/api/v1/shared/{link}"), None, None).await.0, StatusCode::NOT_FOUND);
+
+    // With a password.
+    let (_, protected) = json::<Share>(&router, "POST", &format!("/api/v1/albums/{id}/shares"), t,
+                                       Some(json!({"days": 1, "password": "open sesame"}))).await;
+    let protected = protected.unwrap();
+    assert!(protected.has_password);
+    let secret = protected.token.unwrap();
+    assert_eq!(send(&router, "GET", &format!("/api/v1/shared/{secret}"), None, None).await.0, StatusCode::UNAUTHORIZED);
+    let ask = |password: &'static str| {
+        let router = router.clone();
+        let uri = format!("/api/v1/shared/{secret}");
+        async move {
+            use axum::body::Body;
+            use tower::ServiceExt;
+            let request = axum::http::Request::get(uri).header("x-share-password", password).body(Body::empty()).unwrap();
+            router.oneshot(request).await.unwrap().status()
+        }
+    };
+    assert_eq!(ask("wrong guess").await, StatusCode::UNAUTHORIZED);
+    assert_eq!(ask("open sesame").await, StatusCode::OK);
+}

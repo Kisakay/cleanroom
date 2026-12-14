@@ -3,6 +3,7 @@
 //! Plain HTTP is only served on a loopback address (this computer). Any other address needs TLS (`tls` module):
 //! TLS 1.3 with the hybrid post-quantum key exchange X25519MLKEM768.
 
+pub mod albums;
 pub mod auth;
 pub mod jobs;
 pub mod tls;
@@ -110,7 +111,16 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/auth/users", get(auth::users).post(auth::create_user))
         .route("/api/v1/auth/users/{id}/disable", post(auth::disable_user))
         .route("/api/v1/auth/users/{id}/enable", post(auth::enable_user))
-        .route("/api/v1/auth/password", post(auth::change_password));
+        .route("/api/v1/auth/password", post(auth::change_password))
+        .route("/api/v1/albums", get(albums::list).post(albums::create))
+        .route("/api/v1/albums/{id}", get(albums::get).patch(albums::update).delete(albums::remove))
+        .route("/api/v1/albums/{id}/items", get(albums::items).post(albums::add_items))
+        .route("/api/v1/albums/{id}/items/remove", post(albums::remove_items))
+        .route("/api/v1/albums/{id}/order", post(albums::reorder))
+        .route("/api/v1/albums/{id}/shares", get(albums::shares).post(albums::create_share))
+        .route("/api/v1/shares/{id}/revoke", post(albums::revoke_share))
+        .route("/api/v1/shared/{token}", get(albums::shared))
+        .route("/api/v1/shared/{token}/thumbnail", get(albums::shared_thumbnail));
     let app = match web {
         // The dashboard is a single-page app: unknown paths get index.html, the app routes them itself.
         Some(root) => api.fallback_service(
@@ -231,7 +241,12 @@ fn library_media(library: &Path, relative: &str) -> Option<PathBuf> {
 async fn thumbnail(State(state): State<Arc<AppState>>, caller: Caller, Query(query): Query<ThumbnailQuery>)
                    -> Result<Response, Failure> {
     caller.require(Scope::Read)?;
-    let Some(source) = library_media(&state.library, &query.path) else {
+    serve_thumbnail(&state, &query.path).await
+}
+
+/// The cached thumbnail of a library media file, built on first request.
+pub(crate) async fn serve_thumbnail(state: &AppState, path: &str) -> Result<Response, Failure> {
+    let Some(source) = library_media(&state.library, path) else {
         return Err(Failure(StatusCode::BAD_REQUEST, "Invalid media path".into()));
     };
     if !source.is_file() {
