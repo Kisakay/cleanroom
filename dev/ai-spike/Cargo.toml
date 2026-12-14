@@ -1,0 +1,30 @@
+[package]
+name = "cleanroom-ai-spike"
+description = "Benchmark of local inference runtimes for Cleanroom's AI search (phase 3): ONNX Runtime, candle, tract"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone: not part of the Cleanroom workspace, built only to measure.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "download-binaries", "tls-rustls", "api-22"], optional = true }
+candle-core = { version = "0.11", optional = true }
+candle-nn = { version = "0.11", optional = true }
+candle-transformers = { version = "0.11", optional = true }
+tract-onnx = { version = "0.23", optional = true }
+
+# One runtime per build, so that each binary's size can be compared.
+[features]
+default = ["ort", "candle", "tract"]
+ort = ["dep:ort"]
+candle = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers"]
+tract = ["dep:tract-onnx"]
+
+[profile.release]
+debug = false

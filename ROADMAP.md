@@ -221,7 +221,10 @@ Find and filter photos by what they show, with a model running on your machine.
 
 - **Runtime**: ONNX models through ONNX Runtime (`ort` crate), CPU by default, GPU when available (CUDA, DirectML,
   ROCm). The alternative to evaluate is a pure-Rust runtime (`candle` or `tract`), which avoids shipping a native
-  library.
+  library. Measured in [`dev/ai-spike`](dev/ai-spike/README.md) with CLIP ViT-B/32: ONNX Runtime embeds 52 photos a
+  second on 4 cores (about 4 minutes for 13,000 photos from the cached thumbnails), candle 23 with identical results
+  and no native library, tract 14; the int8 model is faster but drifts. The choice between ONNX Runtime and candle
+  is pending.
 - **Model**: a CLIP or SigLIP image and text model with a permissive licence. A multilingual text encoder is worth
   testing so that search works in any language. Each model's licence is checked before it is offered, and shown in
   the app.
