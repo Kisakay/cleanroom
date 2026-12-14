@@ -34,3 +34,14 @@ fn captions_find_their_pictures() {
         assert_eq!(best, Some(expected), "{caption}");
     }
 }
+
+#[test]
+#[ignore = "needs the installed models (CLEANROOM_MODELS_DIR)"]
+fn the_search_and_face_models_load_in_one_process() {
+    // ONNX Runtime allows one environment per process; both models must share it.
+    let models = cleanroom_ai::models_dir();
+    let _search = OnnxEmbedder::load(&models, 2).unwrap();
+    let mut faces = cleanroom_ai::faces::FaceModels::load(&models, 2).unwrap();
+    let _again = OnnxEmbedder::load(&models, 2).unwrap();
+    assert!(faces.detect(&shape(true), 0.9).unwrap().is_empty(), "no face in a red square");
+}

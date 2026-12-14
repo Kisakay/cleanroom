@@ -58,7 +58,7 @@ impl OnnxEmbedder {
             bail!("The search model is not installed");
         }
         let folder = MULTILINGUAL_CLIP.folder(models);
-        let environment = ort::init().with_name("cleanroom").build().map_err(|e| anyhow!("{e}"))?;
+        let environment = crate::environment()?;
         let (shape, dense) = safetensor(&folder.join("dense.safetensors"), "linear.weight")?;
         if shape != [crate::DIMENSIONS, HIDDEN] {
             bail!("unexpected projection shape {shape:?}");

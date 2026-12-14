@@ -144,7 +144,7 @@ impl FaceModels {
             bail!("The face models are not installed");
         }
         let folder = FACE_MODELS.folder(models);
-        let environment = ort::init().with_name("cleanroom-faces").build().map_err(|e| anyhow!("{e}"))?;
+        let environment = crate::environment()?;
         Ok(Self {
             detector: session(&environment, &folder.join("yunet.onnx"), threads)?,
             recogniser: session(&environment, &folder.join("sface.onnx"), threads)?,

@@ -17,6 +17,19 @@ use sha2::{Digest, Sha256};
 
 #[cfg(feature = "onnx")]
 pub mod faces;
+
+/// ONNX Runtime allows one environment per process: every model shares this one.
+#[cfg(feature = "onnx")]
+pub(crate) fn environment() -> Result<ort::environment::Environment> {
+    static SHARED: std::sync::Mutex<Option<ort::environment::Environment>> = std::sync::Mutex::new(None);
+    let mut slot = SHARED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(environment) = slot.as_ref() {
+        return Ok(environment.clone());
+    }
+    let environment = ort::init().with_name("cleanroom").build().map_err(|e| anyhow::anyhow!("{e}"))?;
+    *slot = Some(environment.clone());
+    Ok(environment)
+}
 #[cfg(feature = "onnx")]
 mod onnx;
 #[cfg(feature = "onnx")]
