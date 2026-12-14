@@ -184,6 +184,35 @@ impl Store {
         row.map(|r| Ok((r.try_get(0)?, [r.try_get(1)?, r.try_get(2)?, r.try_get(3)?, r.try_get(4)?]))).transpose()
     }
 
+    /// The faces found in a photo, with their person's name when they have one.
+    pub async fn faces_in(&self, path: &str) -> Result<Vec<cleanroom_api::PhotoFace>> {
+        let rows = sqlx::query(
+            "SELECT f.id, f.person_id, p.name, f.x, f.y, f.w, f.h FROM faces f LEFT JOIN people p ON p.id = f.person_id
+             WHERE f.path = $1 ORDER BY f.x")
+            .bind(path)
+            .fetch_all(self.pool())
+            .await?;
+        rows.iter()
+            .map(|r| Ok(cleanroom_api::PhotoFace {
+                face: r.try_get(0)?,
+                person: r.try_get(1)?,
+                name: r.try_get(2)?,
+                area: [r.try_get(3)?, r.try_get(4)?, r.try_get(5)?, r.try_get(6)?],
+            }))
+            .collect()
+    }
+
+    /// Sets a photo's favourite mark and rating (each only when given).
+    pub async fn update_media(&self, path: &str, favorite: Option<bool>, rating: Option<i64>) -> Result<bool> {
+        let done = sqlx::query("UPDATE media SET favorite = COALESCE($1, favorite), rating = COALESCE($2, rating) WHERE path = $3")
+            .bind(favorite.map(i64::from))
+            .bind(rating)
+            .bind(path)
+            .execute(self.pool())
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
     /// Forgets faces of photos that left the library, and people left without faces.
     pub async fn prune_faces(&self) -> Result<()> {
         sqlx::query("DELETE FROM faces WHERE path NOT IN (SELECT path FROM media)").execute(self.pool()).await?;

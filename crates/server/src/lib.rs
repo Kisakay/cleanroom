@@ -6,6 +6,7 @@
 pub mod ai;
 pub mod albums;
 pub mod faces;
+pub mod media;
 pub mod auth;
 pub mod library;
 pub mod jobs;
@@ -101,6 +102,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/stats", get(stats))
         .route("/api/v1/media", get(media))
         .route("/api/v1/thumbnail", get(thumbnail))
+        .route("/api/v1/media/preview", get(media::preview))
+        .route("/api/v1/media/original", get(media::original))
+        .route("/api/v1/media/details", get(media::details))
+        .route("/api/v1/media/update", post(media::update))
         .route("/api/v1/storage", get(library::storage))
         .route("/api/v1/ai", get(ai::status))
         .route("/api/v1/search", get(ai::search))

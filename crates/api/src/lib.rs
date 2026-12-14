@@ -736,3 +736,30 @@ pub struct FaceStatus {
     pub images: i64,
     pub people: i64,
 }
+
+// --------------------------------------------------------------------------- viewer
+
+/// A face shown in a photo, and who it is when known.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhotoFace {
+    pub face: i64,
+    pub person: Option<i64>,
+    pub name: Option<String>,
+    /// x, y, width, height, relative to the upright photo.
+    pub area: [f64; 4],
+}
+
+/// `GET /api/v1/media/details?path=`: one photo or video for the viewer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MediaDetails {
+    pub item: MediaItem,
+    pub faces: Vec<PhotoFace>,
+}
+
+/// `PATCH /api/v1/media`: mark a photo as a favourite, or rate it from 0 to 5.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateMedia {
+    pub path: String,
+    pub favorite: Option<bool>,
+    pub rating: Option<i64>,
+}
