@@ -28,7 +28,7 @@ pub async fn send(router: &axum::Router, method: &str, uri: &str, token: Option<
 
 /// A server on a library, with its state (setup code, store, jobs).
 pub async fn app(library: &Path) -> (Arc<cleanroom_server::AppState>, axum::Router) {
-    let state = Arc::new(cleanroom_server::open(library, None).await.unwrap());
+    let state = Arc::new(cleanroom_server::open_with_models(library, None, library.join(".cleanroom").join("test-models")).await.unwrap());
     let router = cleanroom_server::router(state.clone());
     (state, router)
 }

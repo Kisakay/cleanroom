@@ -47,7 +47,7 @@ async fn connect(connector: &tokio_rustls::TlsConnector, port: u16)
 #[tokio::test]
 async fn https_with_post_quantum_key_exchange_on_all_interfaces() {
     let env = Env::new();
-    let state = cleanroom_server::open(&env.library, None).await.unwrap();
+    let state = cleanroom_server::open_with_models(&env.library, None, env.library.join(".cleanroom").join("test-models")).await.unwrap();
     let certificate = tls::load(&self_signed(), &env.library).unwrap();
     let port = free_port();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

@@ -190,7 +190,7 @@ async fn dashboard_routes_get_the_app_page() {
     let web = env.library.join("web");
     std::fs::create_dir_all(&web).unwrap();
     std::fs::write(web.join("index.html"), "<!doctype html><title>app</title>").unwrap();
-    let mut state = cleanroom_server::open(&env.library, None).await.unwrap();
+    let mut state = cleanroom_server::open_with_models(&env.library, None, env.library.join(".cleanroom").join("test-models")).await.unwrap();
     state.web_root = Some(web);
     let router = cleanroom_server::router(std::sync::Arc::new(state));
     let (status, kind, body) = send(&router, "GET", "/s/some-share-token", None, None).await;

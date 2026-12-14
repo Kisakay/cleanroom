@@ -40,7 +40,7 @@ async fn import_job_runs_end_to_end_over_http() {
     let env = Env::new();
     save(&scene(1), &env.source.join("a.jpg"));
     save(&scene(2), &env.source.join("b.png"));
-    let state = Arc::new(cleanroom_server::open(&env.library, None).await.unwrap());
+    let state = Arc::new(cleanroom_server::open_with_models(&env.library, None, env.library.join(".cleanroom").join("test-models")).await.unwrap());
     let mut events = state.jobs.subscribe();
     let router = cleanroom_server::router(state.clone());
     let token = owner_token(&router, &state).await;
@@ -111,7 +111,7 @@ async fn queued_jobs_run_by_priority_and_can_be_cancelled() {
     for index in 0..40 {
         save(&scene(100 + index), &env.source.join(format!("p{index}.png")));
     }
-    let state = cleanroom_server::open(&env.library, None).await.unwrap();
+    let state = cleanroom_server::open_with_models(&env.library, None, env.library.join(".cleanroom").join("test-models")).await.unwrap();
     let jobs = state.jobs.clone();
     let mut events = jobs.subscribe();
     let first = jobs.submit(import(&env.source, 0)).await.unwrap();
@@ -147,7 +147,7 @@ async fn queued_jobs_run_by_priority_and_can_be_cancelled() {
 #[tokio::test]
 async fn jobs_left_running_by_a_previous_run_are_marked_interrupted() {
     let env = Env::new();
-    let state = cleanroom_server::open(&env.library, None).await.unwrap();
+    let state = cleanroom_server::open_with_models(&env.library, None, env.library.join(".cleanroom").join("test-models")).await.unwrap();
     let store: Store = state.store.clone();
     let job = store.create_job(&import(&env.source, 0), "2026-01-01T00:00:00").await.unwrap();
     store.update_job(job.id, JobState::Running, Some("2026-01-01T00:00:01"), None, None, None).await.unwrap();

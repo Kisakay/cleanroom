@@ -10,7 +10,7 @@ use cleanroom_testkit::*;
 const PASSWORD: &str = "a long test password";
 
 async fn https_server(env: &Env) -> (String, String, String, tokio::sync::oneshot::Sender<()>) {
-    let state = cleanroom_server::open(&env.library, None).await.unwrap();
+    let state = cleanroom_server::open_with_models(&env.library, None, env.library.join(".cleanroom").join("test-models")).await.unwrap();
     let setup_code = state.setup_code().unwrap();
     let certificate = tls::load(&Certificate::SelfSigned { names: vec!["localhost".into()] }, &env.library).unwrap();
     let fingerprint = certificate.fingerprint.clone();

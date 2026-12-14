@@ -72,6 +72,11 @@ impl AppState {
 /// Opens a library for serving: the engine upgrades it first (folder names, legacy schema), exactly as the
 /// desktop app does, then the store connects and applies its own migrations.
 pub async fn open(library: &Path, database_url: Option<&str>) -> Result<AppState> {
+    open_with_models(library, database_url, cleanroom_ai::models_dir()).await
+}
+
+/// [`open`] with the AI models kept in `models` instead of the user's models folder (tests, several servers).
+pub async fn open_with_models(library: &Path, database_url: Option<&str>, models: PathBuf) -> Result<AppState> {
     let library = library.to_path_buf();
     let path = library.clone();
     tokio::task::spawn_blocking(move || cleanroom_core::sorter::PhotoSorter::open(&path).map(drop))
@@ -82,7 +87,7 @@ pub async fn open(library: &Path, database_url: Option<&str>) -> Result<AppState
         None => Store::open_library(&library).await?,
     };
     store.migrate().await?;
-    let ai = Arc::new(ai::Ai::new(cleanroom_ai::models_dir()));
+    let ai = Arc::new(ai::Ai::new(models));
     let jobs = Jobs::start(library.clone(), store.clone(), ai.clone()).await?;
     let auth = AuthState::load(&store).await?;
     let setup_code = (store.user_count().await? == 0).then(cleanroom_auth::new_token);

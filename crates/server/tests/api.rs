@@ -63,7 +63,7 @@ async fn thumbnails_are_built_and_paths_are_checked() {
 #[tokio::test]
 async fn network_addresses_are_refused_without_tls() {
     let env = Env::new();
-    let state = cleanroom_server::open(&env.library, None).await.unwrap();
+    let state = cleanroom_server::open_with_models(&env.library, None, env.library.join(".cleanroom").join("test-models")).await.unwrap();
     let error = cleanroom_server::serve(state, "0.0.0.0:0".parse().unwrap(), None, async {}).await.unwrap_err();
     assert!(error.to_string().contains("requires TLS"), "{error:#}");
 }

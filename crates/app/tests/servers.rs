@@ -63,7 +63,7 @@ fn add_trust_sign_in_run_a_job_and_sign_out() {
     // A real server over HTTPS with a self-signed certificate, and its owner account.
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let (url, fingerprint) = runtime.block_on(async {
-        let state = cleanroom_server::open(&env.library, None).await.unwrap();
+        let state = cleanroom_server::open_with_models(&env.library, None, env.library.join(".cleanroom").join("test-models")).await.unwrap();
         let setup_code = state.setup_code().unwrap();
         let certificate = tls::load(&Certificate::SelfSigned { names: vec!["localhost".into()] }, &env.library).unwrap();
         let fingerprint = certificate.fingerprint.clone();
