@@ -37,6 +37,8 @@ pub struct AppState {
     pub store: Store,
     pub jobs: Arc<Jobs>,
     pub auth: AuthState,
+    /// Folder of the built web dashboard, served at `/` when set.
+    pub web_root: Option<PathBuf>,
     /// One-time code required to create the owner account, shown in the server console while no account exists:
     /// on a network, the first person to reach the server must not become its owner.
     setup_code: Mutex<Option<String>>,
@@ -77,11 +79,12 @@ pub async fn open(library: &Path, database_url: Option<&str>) -> Result<AppState
     let jobs = Jobs::start(library.clone(), store.clone()).await?;
     let auth = AuthState::load(&store).await?;
     let setup_code = (store.user_count().await? == 0).then(cleanroom_auth::new_token);
-    Ok(AppState { library, store, jobs, auth, setup_code: Mutex::new(setup_code) })
+    Ok(AppState { library, store, jobs, auth, web_root: None, setup_code: Mutex::new(setup_code) })
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
-    Router::new()
+    let web = state.web_root.clone();
+    let api = Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/stats", get(stats))
         .route("/api/v1/media", get(media))
@@ -107,9 +110,16 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/auth/users", get(auth::users).post(auth::create_user))
         .route("/api/v1/auth/users/{id}/disable", post(auth::disable_user))
         .route("/api/v1/auth/users/{id}/enable", post(auth::enable_user))
-        .route("/api/v1/auth/password", post(auth::change_password))
-        .layer(axum::middleware::map_response(security_headers))
-        .with_state(state)
+        .route("/api/v1/auth/password", post(auth::change_password));
+    let app = match web {
+        // The dashboard is a single-page app: unknown paths get index.html, the app routes them itself.
+        Some(root) => api.fallback_service(
+            tower_http::services::ServeDir::new(&root)
+                .not_found_service(tower_http::services::ServeFile::new(root.join("index.html"))),
+        ),
+        None => api,
+    };
+    app.layer(axum::middleware::map_response(security_headers)).with_state(state)
 }
 
 /// Headers sent with every response.
@@ -120,6 +130,11 @@ async fn security_headers(mut response: Response) -> Response {
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_FRAME_OPTIONS, "DENY"),
+        // The dashboard loads only its own files; WebAssembly needs 'wasm-unsafe-eval', and the loader trunk
+        // writes into index.html is an inline module script.
+        (header::CONTENT_SECURITY_POLICY,
+         "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
+          img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }

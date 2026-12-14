@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use axum::extract::{FromRequestParts, Path as UrlPath, State};
 use axum::http::request::Parts;
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::AppendHeaders;
 use axum::Json;
 use cleanroom_api::{
     AuthUser, Challenge, ChallengeRequest, ChangePassword, CreateUser, DeviceInfo, DeviceLogin, EnrollDevice,
@@ -145,12 +146,25 @@ impl FromRequestParts<Arc<AppState>> for Caller {
 
     async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Self, Failure> {
         let unauthorized = || Failure(StatusCode::UNAUTHORIZED, "Sign in first".into());
-        let token = parts
+        let bearer = parts
             .headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
-            .ok_or_else(unauthorized)?;
+            .map(str::to_string);
+        let token = match bearer {
+            Some(token) => token,
+            None => {
+                let token = session_cookie(&parts.headers).ok_or_else(unauthorized)?;
+                // A cookie is sent by the browser on its own: a change made with it must carry a header that a page
+                // from another site cannot add (it would need a CORS preflight, which this server never grants).
+                let safe = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
+                if !safe && !is_web_client(&parts.headers) {
+                    return Err(Failure(StatusCode::FORBIDDEN, "Cross-site request refused".into()));
+                }
+                token
+            }
+        };
         let token_hash = cleanroom_auth::token_hash(token.trim());
         let session = state.store.session(&token_hash, &now()).await?.ok_or_else(unauthorized)?;
         Ok(Caller {
@@ -163,6 +177,37 @@ impl FromRequestParts<Arc<AppState>> for Caller {
             expires: session.expires,
         })
     }
+}
+
+/// Name of the browser session cookie.
+const COOKIE: &str = "cleanroom_session";
+/// Header sent by the web dashboard on every request.
+pub const WEB_HEADER: &str = "x-cleanroom-web";
+
+fn is_web_client(headers: &HeaderMap) -> bool {
+    headers.get(WEB_HEADER).is_some_and(|value| value == "1")
+}
+
+fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(';'))
+        .find_map(|pair| pair.trim().strip_prefix(COOKIE).and_then(|rest| rest.strip_prefix('=')).map(str::to_string))
+        .filter(|token| !token.is_empty())
+}
+
+/// For the web dashboard, the session lives in an HttpOnly cookie that page scripts cannot read, and the token is
+/// left out of the response body. Other clients keep the token from the body.
+fn deliver(headers: &HeaderMap, mut session: SessionToken, lifetime: chrono::Duration)
+           -> (AppendHeaders<Vec<(header::HeaderName, HeaderValue)>>, Json<SessionToken>) {
+    let mut set = Vec::new();
+    if is_web_client(headers) {
+        let cookie = format!("{COOKIE}={}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={}", session.token,
+                             lifetime.num_seconds());
+        if let Ok(value) = HeaderValue::from_str(&cookie) {
+            set.push((header::SET_COOKIE, value));
+        }
+        session.token = String::new();
+    }
+    (AppendHeaders(set), Json(session))
 }
 
 async fn audit(state: &AppState, user_id: Option<i64>, action: &str, detail: &str) {
@@ -188,8 +233,8 @@ fn valid_username(username: &str) -> bool {
 
 // --------------------------------------------------------------------------- handlers
 
-pub async fn setup(State(state): State<Arc<AppState>>, Json(request): Json<SetupRequest>)
-                   -> Result<(StatusCode, Json<SessionToken>), Failure> {
+pub async fn setup(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(request): Json<SetupRequest>)
+                   -> Result<impl axum::response::IntoResponse, Failure> {
     if state.store.user_count().await? > 0 {
         return Err(Failure(StatusCode::CONFLICT, "This server already has an owner".into()));
     }
@@ -211,11 +256,11 @@ pub async fn setup(State(state): State<Arc<AppState>>, Json(request): Json<Setup
     let user = state.store.user(id).await?.ok_or_else(|| anyhow::anyhow!("new account vanished"))?;
     audit(&state, Some(id), "setup", &format!("owner account {}", request.username)).await;
     let session = open_session(&state, &user, None, role_scopes("owner"), PASSWORD_SESSION).await?;
-    Ok((StatusCode::CREATED, Json(session)))
+    Ok((StatusCode::CREATED, deliver(&headers, session, PASSWORD_SESSION)))
 }
 
-pub async fn login(State(state): State<Arc<AppState>>, Json(request): Json<LoginRequest>)
-                   -> Result<Json<SessionToken>, Failure> {
+pub async fn login(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(request): Json<LoginRequest>)
+                   -> Result<impl axum::response::IntoResponse, Failure> {
     let key = format!("user:{}", request.username.to_lowercase());
     if state.auth.locked(&key) {
         return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "Too many failed attempts: try again in 15 minutes".into()));
@@ -251,12 +296,15 @@ pub async fn login(State(state): State<Arc<AppState>>, Json(request): Json<Login
     }
     state.auth.succeeded(&key);
     audit(&state, Some(user.id), "login", "password").await;
-    Ok(Json(open_session(&state, &user, None, role_scopes(&user.role), PASSWORD_SESSION).await?))
+    let session = open_session(&state, &user, None, role_scopes(&user.role), PASSWORD_SESSION).await?;
+    Ok(deliver(&headers, session, PASSWORD_SESSION))
 }
 
-pub async fn logout(State(state): State<Arc<AppState>>, caller: Caller) -> Result<StatusCode, Failure> {
+pub async fn logout(State(state): State<Arc<AppState>>, caller: Caller)
+                    -> Result<(StatusCode, AppendHeaders<[(header::HeaderName, &'static str); 1]>), Failure> {
     state.store.delete_session(&caller.token_hash).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let clear = "cleanroom_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0";
+    Ok((StatusCode::NO_CONTENT, AppendHeaders([(header::SET_COOKIE, clear)])))
 }
 
 pub async fn me(State(state): State<Arc<AppState>>, caller: Caller) -> Result<Json<Me>, Failure> {

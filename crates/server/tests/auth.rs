@@ -250,3 +250,43 @@ async fn roles_accounts_and_password_changes() {
     assert_eq!(login_as(&router, OWNER, PASSWORD).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(login_as(&router, OWNER, "a brand new password").await.0, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn browser_sessions_use_an_http_only_cookie_and_refuse_cross_site_changes() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let (_env, router, state) = server().await;
+    owner_token(&router, &state).await;
+    let request = Request::post("/api/v1/auth/login").header("content-type", "application/json")
+        .header("x-cleanroom-web", "1")
+        .body(Body::from(json!({"username": OWNER, "password": PASSWORD}).to_string())).unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = response.headers()["set-cookie"].to_str().unwrap().to_string();
+    for attribute in ["HttpOnly", "Secure", "SameSite=Strict", "Path=/"] {
+        assert!(cookie.contains(attribute), "{cookie}");
+    }
+    let body: SessionToken = serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(body.token.is_empty(), "the browser never sees the token");
+    let session = cookie.split(';').next().unwrap().to_string();
+
+    let call = |method: &str, uri: &str, web: bool| {
+        let mut request = Request::builder().method(method).uri(uri).header("cookie", &session)
+            .header("content-type", "application/json");
+        if web {
+            request = request.header("x-cleanroom-web", "1");
+        }
+        let body = if method == "POST" { Body::from(json!({"kind": "verify"}).to_string()) } else { Body::empty() };
+        router.clone().oneshot(request.body(body).unwrap())
+    };
+    assert_eq!(call("GET", "/api/v1/stats", false).await.unwrap().status(), StatusCode::OK, "reads work with the cookie");
+    assert_eq!(call("POST", "/api/v1/jobs", false).await.unwrap().status(), StatusCode::FORBIDDEN,
+               "a change without the dashboard header looks cross-site");
+    assert_eq!(call("POST", "/api/v1/jobs", true).await.unwrap().status(), StatusCode::ACCEPTED);
+    let logout = call("POST", "/api/v1/auth/logout", true).await.unwrap();
+    assert!(logout.headers()["set-cookie"].to_str().unwrap().contains("Max-Age=0"));
+    assert_eq!(call("GET", "/api/v1/stats", false).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+}

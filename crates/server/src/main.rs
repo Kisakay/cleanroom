@@ -30,6 +30,9 @@ struct Args {
     /// Host name or address the self-signed certificate is valid for (repeat for several; default: localhost).
     #[arg(long = "tls-name")]
     tls_names: Vec<String>,
+    /// Folder of the built web dashboard (crates/web/dist), served at /.
+    #[arg(long)]
+    web: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -43,7 +46,8 @@ async fn main() -> anyhow::Result<()> {
         }),
         _ => None,
     };
-    let state = cleanroom_server::open(&args.library, args.database.as_deref()).await?;
+    let mut state = cleanroom_server::open(&args.library, args.database.as_deref()).await?;
+    state.web_root = args.web.clone();
     let tls = certificate.map(|c| cleanroom_server::tls::load(&c, &args.library)).transpose()?;
     let scheme = if tls.is_some() { "https" } else { "http" };
     println!("Cleanroom server on {scheme}://{}", args.bind);
