@@ -49,6 +49,7 @@ async fn manual_albums_order_cover_and_items() {
                                    Some(json!({"paths": [C, A, B, "dedup/nope.jpg"]}))).await;
     let album = album.unwrap();
     assert_eq!(album.count, 3, "unknown paths are ignored");
+    assert_eq!(album.cover.as_deref(), Some(A), "no cover chosen: the best-rated, then oldest photo");
     assert_eq!((album.first.as_deref().map(|d| &d[..7]), album.last.as_deref().map(|d| &d[..7])),
                (Some("2023-05"), Some("2025-01")));
 
@@ -72,8 +73,9 @@ async fn manual_albums_order_cover_and_items() {
     assert_eq!((album.cover.as_deref(), album.name.as_str()), (Some(B), "Summer"));
 
     let (_, album) = json::<Album>(&router, "POST", &format!("/api/v1/albums/{id}/items/remove"), t,
-                                   Some(json!({"paths": [A]}))).await;
-    assert_eq!(album.unwrap().count, 2);
+                                   Some(json!({"paths": [B]}))).await;
+    let album = album.unwrap();
+    assert_eq!((album.count, album.cover.as_deref()), (2, Some(A)), "a removed cover falls back to the automatic one");
     let (status, _, _) = send(&router, "DELETE", &format!("/api/v1/albums/{id}"), t, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, list) = json::<Vec<Album>>(&router, "GET", "/api/v1/albums", t, None).await;
@@ -194,4 +196,43 @@ async fn dashboard_routes_get_the_app_page() {
     let (status, kind, body) = send(&router, "GET", "/s/some-share-token", None, None).await;
     assert_eq!((status, kind.starts_with("text/html")), (StatusCode::OK, true), "a share link is a page of the app");
     assert!(String::from_utf8(body).unwrap().contains("<title>app</title>"));
+}
+
+#[tokio::test]
+async fn events_are_suggested_then_accepted_or_ignored_once() {
+    let env = Env::new();
+    for i in 0..12u64 {
+        let minute = format!("2023:05:01 14:{:02}:00", i * 4);
+        save_jpeg(&scene(100 + i), &env.source.join(format!("party{i}.jpg")), 90, Some(&exif(&minute)));
+        let day = format!("2024:08:{:02} 11:00:00", 10 + i / 4);
+        save_jpeg(&scene(200 + i), &env.source.join(format!("trip{i}.jpg")), 90, Some(&exif(&day)));
+    }
+    assert_eq!(run(&env.library, &env.source)["unique"], 24);
+    cleanroom_core::catalog::Catalog::open(&env.library).unwrap().refresh(None, None, None).unwrap();
+    let (state, router) = app(&env.library).await;
+    let token = owner_token(&router, &state).await;
+    let t = Some(token.as_str());
+
+    let (status, list) = json::<Vec<cleanroom_api::EventSuggestion>>(&router, "GET", "/api/v1/suggestions/events", t, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let list = list.unwrap();
+    assert_eq!(list.iter().map(|s| (s.name.as_str(), s.count)).collect::<Vec<_>>(),
+               [("10 – 12 August 2024", 12), ("1 May 2023", 12)], "newest first");
+    let (trip, party) = (list[0].id.clone(), list[1].id.clone());
+
+    let (status, album) = json::<Album>(&router, "POST", "/api/v1/suggestions/events/accept", t,
+                                        Some(json!({"id": party, "name": "Birthday"}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let album = album.unwrap();
+    assert_eq!((album.name.as_str(), album.kind.as_str(), album.count), ("Birthday", "event", 12));
+    assert!(album.cover.is_some());
+    let (_, _, _) = send(&router, "POST", "/api/v1/suggestions/events/ignore", t, Some(json!({"id": trip}))).await;
+    let (_, list) = json::<Vec<cleanroom_api::EventSuggestion>>(&router, "GET", "/api/v1/suggestions/events", t, None).await;
+    assert!(list.unwrap().is_empty(), "a decision is remembered");
+    assert_eq!(send(&router, "POST", "/api/v1/suggestions/events/accept", t, Some(json!({"id": party}))).await.0,
+               StatusCode::NOT_FOUND, "accepted once only");
+    // An event album is an ordinary album afterwards: its items can be changed.
+    let (_, album) = json::<Album>(&router, "POST", &format!("/api/v1/albums/{}/items/remove", album.id), t,
+                                   Some(json!({"paths": ["dedup/2023/05/party0.jpg"]}))).await;
+    assert_eq!(album.unwrap().count, 11);
 }

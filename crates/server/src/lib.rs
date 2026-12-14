@@ -123,6 +123,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/albums/{id}/order", post(albums::reorder))
         .route("/api/v1/albums/{id}/shares", get(albums::shares).post(albums::create_share))
         .route("/api/v1/shares/{id}/revoke", post(albums::revoke_share))
+        .route("/api/v1/suggestions/events", get(albums::event_suggestions))
+        .route("/api/v1/suggestions/events/accept", post(albums::accept_event))
+        .route("/api/v1/suggestions/events/ignore", post(albums::ignore_event))
         .route("/api/v1/shared/{token}", get(albums::shared))
         .route("/api/v1/shared/{token}/thumbnail", get(albums::shared_thumbnail));
     let app = match web {

@@ -7,6 +7,7 @@
 
 pub mod albums;
 pub mod auth;
+pub mod events;
 
 use std::path::Path;
 use std::str::FromStr;

@@ -599,3 +599,34 @@ pub struct Storage {
     /// The twelve cameras with the most bytes.
     pub by_camera: Vec<StorageLine>,
 }
+
+// --------------------------------------------------------------------------- event suggestions
+
+/// Photos taken together (a trip, a birthday, a weekend), offered as an album (`GET /api/v1/suggestions/events`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventSuggestion {
+    /// Stable while the photos of the event stay the same; used to accept or ignore it.
+    pub id: String,
+    /// Proposed name: the dates, such as `14 – 16 July 2024`.
+    pub name: String,
+    pub first: String,
+    pub last: String,
+    pub count: i64,
+    /// A photo from the middle of the event.
+    pub cover: String,
+    /// Some photos carry a location.
+    pub located: bool,
+}
+
+/// `POST /api/v1/suggestions/events/accept`: create the album, under the proposed name or another one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptEvent {
+    pub id: String,
+    pub name: Option<String>,
+}
+
+/// `POST /api/v1/suggestions/events/ignore`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IgnoreEvent {
+    pub id: String,
+}

@@ -285,6 +285,7 @@ it, so that the first person to reach the server cannot take it over.
 | `/api/v1/auth/*` | Setup, sign-in, two-factor, devices, challenges, accounts and the audit log |
 | `/api/v1/albums*`, `/api/v1/shares/*` | Albums (manual and smart), their order, cover and items; share links |
 | `GET /api/v1/shared/{token}` | Public, read-only view of a shared album (with its thumbnails) |
+| `GET /api/v1/suggestions/events`, `POST …/accept`, `POST …/ignore` | Event albums suggested from time gaps and places |
 
 ```sh
 curl -X POST -H 'content-type: application/json' \

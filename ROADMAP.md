@@ -178,7 +178,11 @@ items are sorted by date (either way), by name, or by hand; covers; smart albums
 rating, favourite, camera, tag and period) that follow the library; and read-only share links (1 to 365 days,
 optional Argon2id password with lockout, revocable, only the SHA-256 of the token stored, opening one album and
 its thumbnails and nothing else). The web dashboard has its albums pages and the public page of a share link
-(`/s/<token>`). Remaining: automatic event albums, and albums in the desktop app.
+(`/s/<token>`). Automatic event albums are done too: dated photos are grouped where a day passes without any (or
+where a few hours separate two photos more than 200 km apart), stays longer than 16 days are cut at their widest
+gap, and groups of 12 photos or more are offered on the Albums page to accept (under the proposed date name or
+another) or ignore; a decision is remembered. Albums without a chosen cover show their best-rated, then oldest
+photo. Remaining: albums in the desktop app.
 
 What exists today: albums with a name and a set of photos.
 

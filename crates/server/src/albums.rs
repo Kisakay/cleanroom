@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::Json;
 use cleanroom_api::{
-    Album, AlbumOrder, AlbumPaths, CreateAlbum, CreateShare, MediaPage, Scope, Share, SharedAlbum, UpdateAlbum,
+    AcceptEvent, Album, AlbumOrder, EventSuggestion, IgnoreEvent, AlbumPaths, CreateAlbum, CreateShare, MediaPage, Scope, Share, SharedAlbum, UpdateAlbum,
 };
 use cleanroom_store::albums::ShareRecord;
 use serde::Deserialize;
@@ -244,4 +244,33 @@ pub async fn shared_thumbnail(State(state): State<Arc<AppState>>, UrlPath(token)
         return Err(Failure(StatusCode::NOT_FOUND, "Not in this album".into()));
     }
     crate::serve_thumbnail(&state, &query.path).await
+}
+
+// ------------------------------------------------------------------ event suggestions
+
+pub async fn event_suggestions(State(state): State<Arc<AppState>>, caller: Caller)
+                               -> Result<Json<Vec<EventSuggestion>>, Failure> {
+    caller.require(Scope::Read)?;
+    Ok(Json(state.store.event_suggestions().await?))
+}
+
+pub async fn accept_event(State(state): State<Arc<AppState>>, caller: Caller, Json(request): Json<AcceptEvent>)
+                          -> Result<(StatusCode, Json<Album>), Failure> {
+    caller.require(Scope::Organise)?;
+    let name = request.name.as_deref().map(valid_name).transpose()?;
+    if !state.store.event_suggestions().await?.iter().any(|s| s.id == request.id) {
+        return Err(Failure(StatusCode::NOT_FOUND, "No such suggestion (already decided on, or the photos changed)".into()));
+    }
+    let id = state.store.accept_event(&request.id, name.as_deref()).await?;
+    Ok((StatusCode::CREATED, Json(state.store.album(id).await?.ok_or_else(not_found)?)))
+}
+
+pub async fn ignore_event(State(state): State<Arc<AppState>>, caller: Caller, Json(request): Json<IgnoreEvent>)
+                          -> Result<StatusCode, Failure> {
+    caller.require(Scope::Organise)?;
+    if !state.store.event_suggestions().await?.iter().any(|s| s.id == request.id) {
+        return Err(Failure(StatusCode::NOT_FOUND, "No such suggestion".into()));
+    }
+    state.store.ignore_event(&request.id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

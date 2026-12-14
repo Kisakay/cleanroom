@@ -107,6 +107,38 @@ impl Store {
             .await?)
     }
 
+    /// The cover chosen by hand while it is still in the album, else the best-rated photo (then the oldest).
+    async fn album_cover(&self, row: &AlbumRow, rules: Option<&SmartRules>) -> Result<Option<String>> {
+        const BEST: &str = " ORDER BY (m.kind = 'image') DESC, m.rating DESC NULLS LAST, m.date ASC NULLS LAST, m.path LIMIT 1";
+        if row.kind == "smart" {
+            let filter = smart_filter(rules.unwrap_or(&SmartRules::default()), 1);
+            if let Some(chosen) = &row.cover {
+                let mut check = smart_filter(rules.unwrap_or(&SmartRules::default()), 1);
+                check.add("m.path = ?", chosen.clone());
+                let sql = format!("SELECT m.path FROM media m{}", check.sql);
+                if sqlx::query_with(sqlx::AssertSqlSafe(sql), check.arguments).fetch_optional(self.pool()).await?.is_some() {
+                    return Ok(Some(chosen.clone()));
+                }
+            }
+            let sql = format!("SELECT m.path FROM media m{}{BEST}", filter.sql);
+            let row = sqlx::query_with(sqlx::AssertSqlSafe(sql), filter.arguments).fetch_optional(self.pool()).await?;
+            return Ok(row.map(|r| r.try_get(0)).transpose()?);
+        }
+        if let Some(chosen) = &row.cover {
+            let present = sqlx::query("SELECT 1 FROM album_items WHERE album_id = $1 AND path = $2")
+                .bind(row.id)
+                .bind(chosen)
+                .fetch_optional(self.pool())
+                .await?;
+            if present.is_some() {
+                return Ok(Some(chosen.clone()));
+            }
+        }
+        let sql = format!("SELECT m.path FROM album_items i JOIN media m ON m.path = i.path WHERE i.album_id = $1{BEST}");
+        let found = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row.id).fetch_optional(self.pool()).await?;
+        Ok(found.map(|r| r.try_get(0)).transpose()?)
+    }
+
     /// Size and date range of an album's content.
     async fn album_summary(&self, row: AlbumRow) -> Result<Album> {
         let rules: Option<SmartRules> = row.rules.as_deref().and_then(|r| serde_json::from_str(r).ok());
@@ -121,13 +153,14 @@ impl Store {
                 .fetch_one(self.pool())
                 .await?
         };
+        let cover = self.album_cover(&row, rules.as_ref()).await?;
         Ok(Album {
             id: row.id,
             name: row.name,
             kind: row.kind,
             rules,
             sort: AlbumSort::parse(&row.sort),
-            cover: row.cover,
+            cover,
             parent_id: row.parent_id,
             position: row.position,
             count: summary.try_get(0)?,
