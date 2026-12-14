@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use cleanroom_api::{
-    AiStatus, Album, ApiError, AuditEntry, SearchResults, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
+    AiStatus, Album, ApiError, AuditEntry, LabelCount, SearchResults, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
     SharedAlbum,
 };
 use gloo_net::http::{Request, Response};
@@ -383,6 +383,29 @@ fn Gallery() -> impl IntoView {
     let similar = move |path: String| {
         show("More like this".into(), format!("/api/v1/similar?path={}&limit=120", query_encode(&path)));
     };
+    // Content filters, when the search model is ready (otherwise the row stays hidden).
+    let labels = RwSignal::new(Vec::<LabelCount>::new());
+    spawn_local(async move {
+        if let Ok(list) = get::<Vec<LabelCount>>("/api/v1/labels").await {
+            labels.set(list.into_iter().filter(|l| l.count > 0).collect());
+        }
+    });
+    let album_made = RwSignal::new(None::<String>);
+    let make_album = move |_| {
+        let Some((title, results)) = found.get_untracked() else { return };
+        let name = title.trim_matches(|c| c == '“' || c == '”').to_string();
+        let paths: Vec<String> = results.hits.iter().map(|h| h.item.path.clone()).collect();
+        spawn_local(async move {
+            let made = async {
+                let album = post::<_, Album>("/api/v1/albums", &serde_json::json!({"name": name})).await?;
+                post::<_, Album>(&format!("/api/v1/albums/{}/items", album.id), &serde_json::json!({"paths": paths})).await
+            }.await;
+            match made {
+                Ok(album) => album_made.set(Some(format!("Album “{}” created ({} photos).", album.name, album.count))),
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
     let load = move || {
         let offset = items.get_untracked().len();
         spawn_local(async move {
@@ -409,7 +432,21 @@ fn Gallery() -> impl IntoView {
                 <button type="button" class="secondary" on:click=move |_| { found.set(None); set_query.set(String::new()); }>"Back to all photos"</button>
             </Show>
         </form>
+        <Show when=move || !labels.get().is_empty()>
+            <div class="row" style="flex-wrap:wrap;gap:.4rem;margin:.6rem 0" role="group" aria-label="Content filters">
+                {move || labels.get().into_iter().map(|label| {
+                    let (id, name) = (label.id.clone(), label.name.clone());
+                    view! {
+                        <button class="secondary" on:click=move |_| {
+                            album_made.set(None);
+                            show(name.clone(), format!("/api/v1/labels/{id}?limit=200"));
+                        }>{format!("{} ({})", label.name, label.count)}</button>
+                    }
+                }).collect_view()}
+            </div>
+        </Show>
         {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+        {move || album_made.get().map(|message| view! { <p class="card" role="status">{message}</p> })}
         {move || found.get().map(|(title, results)| view! {
             <h2>{title} " " <span class="muted">{
                 if results.indexed < results.images {
@@ -418,6 +455,7 @@ fn Gallery() -> impl IntoView {
                     format!("({} results)", results.hits.len())
                 }
             }</span></h2>
+            <p><button class="secondary" on:click=make_album>"Make an album of these photos"</button></p>
             <div class="grid">
                 {results.hits.into_iter().map(|hit| {
                     let path = hit.item.path.clone();
