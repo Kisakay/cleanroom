@@ -208,6 +208,16 @@ Catalogue changes: `albums` gains `sort_mode`, `position`, `cover_path`, `kind` 
 
 Find and filter photos by what they show, with a model running on your machine.
 
+Progress on `next`: search in any language and "more like this" work on the server and the web dashboard. The
+`cleanroom-ai` crate holds the model manager (pinned files, SHA-256 checked, downloaded on demand into
+`~/.local/share/cleanroom/models` or `CLEANROOM_MODELS_DIR`) and the ONNX Runtime embedder; an administrator
+installs the model from the dashboard (894 MB), an index job embeds photos from their cached thumbnails on 4 cores
+(pausable, cancellable, resumable; photos that cannot be read are marked and skipped), and vectors live in the
+catalogue (`embeddings` table, SQLite and PostgreSQL). Search compares the query with every vector in memory.
+Remaining: a relevance cut-off tuned on real photos (results are ranked, not yet trimmed), content filters and
+labels, quality filters, video frames, automatic indexing after imports, GPU execution, and search in the desktop
+app.
+
 - **Natural-language search**: type "red car", "snow in the mountains" or "birthday cake". Results come from image
   and text embeddings (CLIP-family model), ranked by similarity.
 - **Similar photos**: "more like this" from any photo.

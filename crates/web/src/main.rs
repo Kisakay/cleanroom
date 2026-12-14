@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use cleanroom_api::{
-    Album, ApiError, AuditEntry, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
+    AiStatus, Album, ApiError, AuditEntry, SearchResults, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
     SharedAlbum,
 };
 use gloo_net::http::{Request, Response};
@@ -208,6 +208,7 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
 #[component]
 fn Dashboard() -> impl IntoView {
     let stats = RwSignal::new(None::<LibraryStats>);
+    let ai = RwSignal::new(None::<AiStatus>);
     let jobs = RwSignal::new(Vec::<Job>::new());
     let progress = RwSignal::new(HashMap::<i64, Progress>::new());
     let live = RwSignal::new(false);
@@ -220,6 +221,9 @@ fn Dashboard() -> impl IntoView {
             }
             if let Ok(list) = get::<Vec<Job>>("/api/v1/jobs?limit=20").await {
                 jobs.set(list);
+            }
+            if let Ok(status) = get::<AiStatus>("/api/v1/ai").await {
+                ai.set(Some(status));
             }
         });
     };
@@ -292,6 +296,29 @@ fn Dashboard() -> impl IntoView {
             <button class="secondary" on:click=move |_| start(JobKind::Verify)>"Check integrity"</button>
             <button class="secondary" on:click=move |_| start(JobKind::Scan)>"Find near-duplicates"</button>
         </div>
+        {move || ai.get().map(|status| view! {
+            <h2>"AI search"</h2>
+            <div class="card row">
+                {if !status.available {
+                    view! { <p class="muted">"This server was built without the AI runtime."</p> }.into_any()
+                } else if !status.installed {
+                    view! {
+                        <p>{format!("Search your photos by what they show, in any language, with {} running on this \
+                                     server. The model is downloaded once ({}) and checked before use.",
+                                    status.label, human_size(status.size as i64))}<br />
+                           <span class="muted">{status.licence.clone()}</span></p>
+                        <button on:click=move |_| start(JobKind::InstallModel)>"Install the search model"</button>
+                    }.into_any()
+                } else {
+                    let complete = status.indexed >= status.images;
+                    view! {
+                        <p>{format!("{} of {} photos indexed.", status.indexed, status.images)}<br />
+                           <span class="muted">{status.label.clone()}</span></p>
+                        <button disabled=complete on:click=move |_| start(JobKind::Index)>"Index new photos"</button>
+                    }.into_any()
+                }}
+            </div>
+        })}
         {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
         <h2><span class:live=move || live.get()>"Jobs"</span></h2>
         <div class="card">
@@ -334,6 +361,28 @@ fn Gallery() -> impl IntoView {
     let items = RwSignal::new(Vec::<MediaItem>::new());
     let total = RwSignal::new(0i64);
     let error = RwSignal::new(None::<String>);
+    // Search results replace the timeline while they are shown: (title, results).
+    let found = RwSignal::new(None::<(String, SearchResults)>);
+    let (query, set_query) = signal(String::new());
+    let show = move |title: String, url: String| spawn_local(async move {
+        match get::<SearchResults>(&url).await {
+            Ok(results) => {
+                error.set(None);
+                found.set(Some((title, results)));
+            }
+            Err(message) => error.set(Some(message)),
+        }
+    });
+    let search = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let text = query.get_untracked();
+        if !text.trim().is_empty() {
+            show(format!("“{}”", text.trim()), format!("/api/v1/search?q={}&limit=120", query_encode(text.trim())));
+        }
+    };
+    let similar = move |path: String| {
+        show("More like this".into(), format!("/api/v1/similar?path={}&limit=120", query_encode(&path)));
+    };
     let load = move || {
         let offset = items.get_untracked().len();
         spawn_local(async move {
@@ -349,21 +398,55 @@ fn Gallery() -> impl IntoView {
     load();
     view! {
         <h1>"Gallery " <span class="muted">{move || format!("({})", total.get())}</span></h1>
+        <form class="card row" role="search" on:submit=search>
+            <div>
+                <label for="search">"Search by what photos show, in any language"</label>
+                <input id="search" type="search" placeholder="a cat on a sofa, snow in the mountains…" prop:value=query
+                       on:input=move |ev| set_query.set(event_target_value(&ev)) />
+            </div>
+            <button type="submit">"Search"</button>
+            <Show when=move || found.get().is_some()>
+                <button type="button" class="secondary" on:click=move |_| { found.set(None); set_query.set(String::new()); }>"Back to all photos"</button>
+            </Show>
+        </form>
         {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
-        <div class="grid">
+        {move || found.get().map(|(title, results)| view! {
+            <h2>{title} " " <span class="muted">{
+                if results.indexed < results.images {
+                    format!("({} results; {} of {} photos indexed so far)", results.hits.len(), results.indexed, results.images)
+                } else {
+                    format!("({} results)", results.hits.len())
+                }
+            }</span></h2>
+            <div class="grid">
+                {results.hits.into_iter().map(|hit| {
+                    let path = hit.item.path.clone();
+                    view! {
+                        <figure>
+                            <img src=thumbnail_url(&hit.item.path) alt="" loading="lazy" />
+                            <figcaption>{hit.item.date.clone().unwrap_or_else(|| "Unknown date".into())}
+                                " " <button class="secondary" on:click=move |_| similar(path.clone())>"Similar"</button></figcaption>
+                        </figure>
+                    }
+                }).collect_view()}
+            </div>
+        })}
+        <div class="grid" style:display=move || if found.get().is_some() { "none" } else { "" }>
             {move || items.get().into_iter().map(|item| {
                 let src = format!("/api/v1/thumbnail?path={}", query_encode(&item.path));
                 let name = item.path.rsplit('/').next().unwrap_or_default().to_string();
                 let caption = item.date.clone().unwrap_or_else(|| "Unknown date".into());
+                let path = item.path.clone();
                 view! {
                     <figure>
                         <img src=src alt=name.clone() loading="lazy" />
-                        <figcaption title=name>{caption}</figcaption>
+                        <figcaption title=name>{caption}
+                            " " <button class="secondary" on:click=move |_| similar(path.clone())>"Similar"</button></figcaption>
                     </figure>
                 }
             }).collect_view()}
         </div>
-        <Show when=move || (items.get().len() as i64) < total.get()>
+        <Show when=move || found.get().is_none() && (items.get().len() as i64) < total.get()>
             <p style="text-align:center"><button class="secondary" on:click=move |_| load()>"Load more"</button></p>
         </Show>
     }
