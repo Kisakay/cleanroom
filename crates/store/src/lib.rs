@@ -1,0 +1,230 @@
+//! Asynchronous access to a Cleanroom catalogue, on SQLite or PostgreSQL.
+//!
+//! The backend is chosen by the connection URL (`sqlite://…` or `postgres://…`). Queries are written once in SQL
+//! that both databases accept: `$1` placeholders, `COUNT(*) FILTER`, `NULLS LAST`, and casts to `BIGINT` where
+//! PostgreSQL would otherwise widen an aggregate to `numeric`. Each backend has its own migrations
+//! (`migrations/sqlite`, `migrations/postgres`); version 1 is the Cleanroom 3.0 schema.
+
+use std::path::Path;
+use std::str::FromStr;
+
+use anyhow::{anyhow, Context, Result};
+use cleanroom_api::{LibraryStats, MediaItem, MediaPage, MediaQuery, Sort, DEFAULT_PAGE, MAX_PAGE};
+use sqlx::any::AnyPoolOptions;
+use sqlx::migrate::Migrator;
+use sqlx::{AnyPool, Executor, FromRow, Row};
+
+static SQLITE_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
+static POSTGRES_MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
+
+/// Database behind a store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Sqlite,
+    Postgres,
+}
+
+impl Backend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Backend::Sqlite => "sqlite",
+            Backend::Postgres => "postgres",
+        }
+    }
+}
+
+impl FromStr for Backend {
+    type Err = anyhow::Error;
+
+    /// Backend of a connection URL.
+    fn from_str(url: &str) -> Result<Self> {
+        if url.starts_with("sqlite:") {
+            Ok(Backend::Sqlite)
+        } else if url.starts_with("postgres:") || url.starts_with("postgresql:") {
+            Ok(Backend::Postgres)
+        } else {
+            Err(anyhow!("Unsupported database URL (expected sqlite:// or postgres://)"))
+        }
+    }
+}
+
+/// A connection pool to one catalogue.
+#[derive(Clone, Debug)]
+pub struct Store {
+    pool: AnyPool,
+    backend: Backend,
+}
+
+/// URL of the SQLite catalogue kept inside a library.
+pub fn library_url(library: &Path) -> String {
+    format!("sqlite://{}?mode=rwc", library.join(".cleanroom").join("catalogue.sqlite").display())
+}
+
+impl Store {
+    /// Connects to a catalogue. Does not change its schema: call `migrate` for that.
+    pub async fn connect(url: &str) -> Result<Self> {
+        sqlx::any::install_default_drivers();
+        let backend: Backend = url.parse()?;
+        let pool = AnyPoolOptions::new()
+            .max_connections(if backend == Backend::Sqlite { 4 } else { 16 })
+            .after_connect(move |connection, _| {
+                Box::pin(async move {
+                    if backend == Backend::Sqlite {
+                        // Same settings as the engine: WAL, and wait instead of failing while it writes.
+                        connection.execute("PRAGMA journal_mode = WAL").await?;
+                        connection.execute("PRAGMA synchronous = NORMAL").await?;
+                        connection.execute("PRAGMA busy_timeout = 30000").await?;
+                        connection.execute("PRAGMA foreign_keys = ON").await?;
+                    }
+                    Ok(())
+                })
+            })
+            .connect(url)
+            .await
+            .with_context(|| format!("connecting to the {} catalogue", backend.as_str()))?;
+        Ok(Self { pool, backend })
+    }
+
+    /// Connects to the SQLite catalogue of a library.
+    pub async fn open_library(library: &Path) -> Result<Self> {
+        Self::connect(&library_url(library)).await
+    }
+
+    pub fn backend(&self) -> Backend {
+        self.backend
+    }
+
+    pub fn pool(&self) -> &AnyPool {
+        &self.pool
+    }
+
+    /// Applies the pending migrations of this backend.
+    pub async fn migrate(&self) -> Result<()> {
+        let migrator = match self.backend {
+            Backend::Sqlite => &SQLITE_MIGRATIONS,
+            Backend::Postgres => &POSTGRES_MIGRATIONS,
+        };
+        migrator.run(&self.pool).await.context("migrating the catalogue")?;
+        Ok(())
+    }
+
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+
+    // ------------------------------------------------------------------ settings
+
+    pub async fn setting(&self, key: &str) -> Result<Option<String>> {
+        let row = sqlx::query("SELECT value FROM settings WHERE key = $1").bind(key).fetch_optional(&self.pool).await?;
+        Ok(row.map(|r| r.try_get::<Option<String>, _>(0)).transpose()?.flatten())
+    }
+
+    pub async fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        sqlx::query("INSERT INTO settings(key, value) VALUES($1, $2) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            .bind(key)
+            .bind(value)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------ gallery
+
+    /// Summary counters of the library.
+    pub async fn stats(&self) -> Result<LibraryStats> {
+        let row = sqlx::query(
+            "SELECT COUNT(*),
+                    COUNT(*) FILTER (WHERE kind = 'image'),
+                    COUNT(*) FILTER (WHERE kind = 'video'),
+                    COUNT(*) FILTER (WHERE favorite <> 0),
+                    COUNT(*) FILTER (WHERE date IS NULL),
+                    CAST(COALESCE(SUM(size), 0) AS BIGINT)
+             FROM media",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let albums: i64 = sqlx::query("SELECT COUNT(*) FROM albums").fetch_one(&self.pool).await?.try_get(0)?;
+        let pending: i64 = sqlx::query("SELECT COUNT(*) FROM pairs WHERE status = 'pending'")
+            .fetch_one(&self.pool)
+            .await?
+            .try_get(0)?;
+        Ok(LibraryStats {
+            media: row.try_get(0)?,
+            images: row.try_get(1)?,
+            videos: row.try_get(2)?,
+            favorites: row.try_get(3)?,
+            undated: row.try_get(4)?,
+            bytes: row.try_get(5)?,
+            albums,
+            pending_review: pending,
+        })
+    }
+
+    /// One page of the gallery.
+    pub async fn media_page(&self, query: &MediaQuery) -> Result<MediaPage> {
+        let limit = query.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
+        let offset = query.offset.max(0);
+        let filter = if query.kind.is_some() { " WHERE kind = $1" } else { "" };
+        let next = if query.kind.is_some() { 2 } else { 1 };
+        let order = match query.sort {
+            Sort::NewestFirst => "date DESC NULLS LAST, path",
+            Sort::OldestFirst => "date ASC NULLS LAST, path",
+        };
+        let sql = format!(
+            "SELECT path, kind, size, date, camera, width, height, lat, lon, favorite, rating, tags, caption
+             FROM media{filter} ORDER BY {order} LIMIT ${next} OFFSET ${}",
+            next + 1
+        );
+        let count_sql = format!("SELECT COUNT(*) FROM media{filter}");
+        // Safe: both strings are assembled only from the constant fragments above; every value from the request
+        // (kind, limit, offset) is a bound parameter.
+        let mut items = sqlx::query_as::<_, MediaRow>(sqlx::AssertSqlSafe(sql));
+        let mut count = sqlx::query(sqlx::AssertSqlSafe(count_sql));
+        if let Some(kind) = query.kind {
+            items = items.bind(kind.as_str());
+            count = count.bind(kind.as_str());
+        }
+        let rows = items.bind(limit).bind(offset).fetch_all(&self.pool).await?;
+        let total: i64 = count.fetch_one(&self.pool).await?.try_get(0)?;
+        Ok(MediaPage { items: rows.into_iter().map(MediaItem::from).collect(), total, offset })
+    }
+}
+
+/// Row of the media table, as both databases return it.
+#[derive(FromRow)]
+struct MediaRow {
+    path: String,
+    kind: Option<String>,
+    size: Option<i64>,
+    date: Option<String>,
+    camera: Option<String>,
+    width: Option<i64>,
+    height: Option<i64>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    favorite: i64,
+    rating: Option<i64>,
+    tags: Option<String>,
+    caption: Option<String>,
+}
+
+impl From<MediaRow> for MediaItem {
+    fn from(row: MediaRow) -> Self {
+        MediaItem {
+            path: row.path,
+            kind: row.kind,
+            size: row.size,
+            date: row.date,
+            camera: row.camera,
+            width: row.width,
+            height: row.height,
+            lat: row.lat,
+            lon: row.lon,
+            favorite: row.favorite != 0,
+            rating: row.rating,
+            tags: row.tags,
+            caption: row.caption,
+        }
+    }
+}
+

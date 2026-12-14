@@ -1,0 +1,107 @@
+//! The same store behaviour on SQLite and PostgreSQL.
+//!
+//! The PostgreSQL run needs `CLEANROOM_TEST_POSTGRES_URL` (a server where the test user may create databases;
+//! `dev/check.sh` starts a throwaway one when PostgreSQL is installed). Each test gets its own database.
+
+use cleanroom_api::{MediaKind, MediaQuery, Sort, MAX_PAGE};
+use cleanroom_store::{Backend, Store};
+
+async fn seed(store: &Store) {
+    let rows = [
+        ("dedup/2024/07/a.jpg", "image", 100, Some("2024-07-14 10:00:00"), 1),
+        ("dedup/2023/01/b.jpg", "image", 200, Some("2023-01-02 08:00:00"), 0),
+        ("dedup/2025/03/c.mp4", "video", 5000, Some("2025-03-01 12:00:00"), 0),
+        ("dedup/unknown-date/d.png", "image", 50, None, 1),
+    ];
+    for (path, kind, size, date, favorite) in rows {
+        sqlx::query("INSERT INTO media(path, kind, size, date, favorite) VALUES($1, $2, $3, $4, $5)")
+            .bind(path)
+            .bind(kind)
+            .bind(size as i64)
+            .bind(date)
+            .bind(favorite as i64)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO albums(name) VALUES($1)").bind("Holidays").execute(store.pool()).await.unwrap();
+    sqlx::query("INSERT INTO pairs(keep_sha, keep_path, other_sha, other_path, reason, status)
+                 VALUES('k', 'dedup/2024/07/a.jpg', 'o', 'duplicates/a.jpg', 'visual', 'pending')")
+        .execute(store.pool())
+        .await
+        .unwrap();
+}
+
+async fn suite(store: Store) {
+    store.migrate().await.unwrap();
+    store.migrate().await.unwrap(); // a second run applies nothing
+    seed(&store).await;
+
+    let stats = store.stats().await.unwrap();
+    assert_eq!((stats.media, stats.images, stats.videos), (4, 3, 1));
+    assert_eq!((stats.favorites, stats.undated, stats.bytes), (2, 1, 5350));
+    assert_eq!((stats.albums, stats.pending_review), (1, 1));
+
+    let newest = store.media_page(&MediaQuery::default()).await.unwrap();
+    let paths: Vec<&str> = newest.items.iter().map(|m| m.path.as_str()).collect();
+    assert_eq!(paths, ["dedup/2025/03/c.mp4", "dedup/2024/07/a.jpg", "dedup/2023/01/b.jpg", "dedup/unknown-date/d.png"],
+               "newest first, undated last");
+    assert_eq!(newest.total, 4);
+    assert!(newest.items[1].favorite && !newest.items[2].favorite);
+
+    let oldest = store.media_page(&MediaQuery { sort: Sort::OldestFirst, ..MediaQuery::default() }).await.unwrap();
+    assert_eq!(oldest.items[0].path, "dedup/2023/01/b.jpg");
+    assert_eq!(oldest.items[3].path, "dedup/unknown-date/d.png", "undated stays last");
+
+    let videos = store.media_page(&MediaQuery { kind: Some(MediaKind::Video), ..MediaQuery::default() }).await.unwrap();
+    assert_eq!((videos.total, videos.items.len()), (1, 1));
+    assert_eq!(videos.items[0].size, Some(5000));
+
+    let page = store.media_page(&MediaQuery { offset: 1, limit: Some(2), ..MediaQuery::default() }).await.unwrap();
+    assert_eq!((page.total, page.offset, page.items.len()), (4, 1, 2));
+    assert_eq!(page.items[0].path, "dedup/2024/07/a.jpg");
+    let clamped = store.media_page(&MediaQuery { limit: Some(MAX_PAGE * 10), offset: -5, ..MediaQuery::default() })
+        .await
+        .unwrap();
+    assert_eq!((clamped.items.len(), clamped.offset), (4, 0));
+
+    assert_eq!(store.setting("layout").await.unwrap(), None);
+    store.set_setting("layout", "month").await.unwrap();
+    store.set_setting("layout", "day").await.unwrap();
+    assert_eq!(store.setting("layout").await.unwrap().as_deref(), Some("day"));
+    store.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_store() {
+    let folder = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}?mode=rwc", folder.path().join("catalogue.sqlite").display());
+    let store = Store::connect(&url).await.unwrap();
+    assert_eq!(store.backend(), Backend::Sqlite);
+    suite(store).await;
+}
+
+#[tokio::test]
+async fn postgres_store() {
+    let Ok(admin_url) = std::env::var("CLEANROOM_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: CLEANROOM_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let name = format!("cleanroom_test_{:016x}", fastrand::u64(..));
+    let admin = Store::connect(&admin_url).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}"))).execute(admin.pool()).await.unwrap();
+    let base = admin_url.rsplit_once('/').map(|(base, _)| base).unwrap();
+    let store = Store::connect(&format!("{base}/{name}")).await.unwrap();
+    assert_eq!(store.backend(), Backend::Postgres);
+    suite(store).await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE {name}"))).execute(admin.pool()).await.unwrap();
+    admin.close().await;
+}
+
+#[test]
+fn backend_from_url() {
+    assert_eq!("sqlite:///x.sqlite".parse::<Backend>().unwrap(), Backend::Sqlite);
+    assert_eq!("postgres://u@h/db".parse::<Backend>().unwrap(), Backend::Postgres);
+    assert_eq!("postgresql://u@h/db".parse::<Backend>().unwrap(), Backend::Postgres);
+    assert!("mysql://u@h/db".parse::<Backend>().is_err());
+}

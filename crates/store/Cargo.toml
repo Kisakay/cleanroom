@@ -1,0 +1,21 @@
+[package]
+name = "cleanroom-store"
+description = "Asynchronous Cleanroom catalogue store, on SQLite or PostgreSQL."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cleanroom-api.workspace = true
+anyhow.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tempfile.workspace = true
+fastrand.workspace = true

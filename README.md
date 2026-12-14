@@ -246,7 +246,25 @@ The code is a Cargo workspace:
 | `cleanroom-core` | `crates/core` | Engine: import, duplicate detection, catalogue, library maintenance and upgrades. No user interface. |
 | `cleanroom-cli` | `crates/cli` | Command line, on top of the engine. |
 | `cleanroom` | `crates/app` | The `cleanroom` binary: desktop app (egui) and command line. |
+| `cleanroom-api` | `crates/api` | Types shared by the server and its clients (desktop, web, CLI). |
+| `cleanroom-store` | `crates/store` | Asynchronous catalogue store on SQLite or PostgreSQL (`sqlx`). |
+| `cleanroom-server` | `crates/server` | `cleanroomd`, the HTTP API (`axum`). |
 | `cleanroom-testkit` | `crates/testkit` | Fixtures shared by the integration tests (not published). |
+
+`./dev/check.sh` also runs the store tests against a throwaway PostgreSQL server when PostgreSQL is installed
+(`dev/test-postgres.sh`).
+
+## Server (preview)
+
+The `next` branch includes an early server, the start of the client/server version described in the roadmap:
+
+```sh
+cargo run -p cleanroom-server -- --library /path/to/library
+curl http://127.0.0.1:8740/api/v1/stats
+```
+
+It exposes `GET /api/v1/health`, `/api/v1/stats`, `/api/v1/media` (paged, filtered, sorted) and `/api/v1/thumbnail`.
+There is no authentication yet, so the server refuses to listen on anything but a loopback address.
 
 ## Roadmap
 

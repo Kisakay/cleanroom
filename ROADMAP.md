@@ -244,6 +244,8 @@ Decided:
 | Device and server authentication | SLH-DSA (FIPS 205) challenge-response, short-lived session tokens |
 | Two-factor authentication | TOTP, opt-in |
 | AI runtime | Chosen on measured trade-offs (see the AI spike) |
+| Engine model | Asynchronous: `tokio`, `sqlx` (SQLite and PostgreSQL with the same queries), `axum` server; disk and CPU-heavy work runs on blocking threads |
+| Migration path | The async store and server are built next to the current engine; engine operations move over one at a time, each with its tests, until the synchronous engine is gone. `sqlx` 0.9 and `rusqlite` 0.37 share the same bundled SQLite, so both run side by side meanwhile |
 
 Still open:
 
@@ -252,8 +254,6 @@ Still open:
 | Rust web framework | Leptos, Dioxus, or egui itself compiled to WebAssembly (one UI shared with the desktop app, but canvas-rendered: weaker accessibility, no native text selection, larger bundle) | Spike: bundle size, gallery scroll speed, accessibility, server-side rendering, code shared with the desktop |
 | SLH-DSA parameter set | `128s` (smaller signatures, slower signing) or `128f` (faster signing, larger signatures) | Measure sign-in time on a low-end phone and a desktop |
 | Multi-user | One owner only, or several accounts sharing a library | Owner plus scoped device tokens first; roles next |
-| Database access | `sqlx` for both databases, or `rusqlite` kept for SQLite plus a separate PostgreSQL layer | `sqlx`, one query set, tested on both |
-| Server framework | `axum` or `actix-web` | `axum` (tokio, tower middleware for auth and rate limits) |
 
 ---
 

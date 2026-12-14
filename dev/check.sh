@@ -8,3 +8,4 @@ if [ -e /etc/NIXOS ]; then
 fi
 cargo clippy --workspace --all-targets --quiet -- -D warnings
 cargo test --workspace --quiet
+./dev/test-postgres.sh

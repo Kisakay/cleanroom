@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "crates/app", "crates/testkit"]
+members = ["crates/core", "crates/cli", "crates/app", "crates/testkit", "crates/api", "crates/store", "crates/server"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -18,6 +18,8 @@ chunks_exact_to_as_chunks = "allow"
 cleanroom-core = { path = "crates/core" }
 cleanroom-cli = { path = "crates/cli" }
 cleanroom-testkit = { path = "crates/testkit" }
+cleanroom-api = { path = "crates/api" }
+cleanroom-store = { path = "crates/store" }
 anyhow = "1"
 thiserror = "2"
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }
@@ -54,6 +56,11 @@ notify-rust = "4"
 tray-icon = "0.20"
 windows-sys = "0.59"
 winapi-util = "0.1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "any", "sqlite", "postgres", "migrate", "macros"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "fs"] }
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
 
 [profile.release]
 opt-level = 3
