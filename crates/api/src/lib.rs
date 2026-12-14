@@ -299,6 +299,29 @@ pub struct AuthUser {
     pub totp_enabled: bool,
 }
 
+/// `POST /api/v1/auth/users`: an administrator creates an account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateUser {
+    pub username: String,
+    pub password: String,
+    /// `admin`, `member` (read, upload, organise) or `guest` (read).
+    pub role: String,
+}
+
+/// An account, as administrators see it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserInfo {
+    pub user: AuthUser,
+    pub disabled: bool,
+}
+
+/// `POST /api/v1/auth/password`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangePassword {
+    pub current: String,
+    pub new: String,
+}
+
 /// A new session. The token is shown once: send it as `Authorization: Bearer <token>`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionToken {

@@ -85,6 +85,39 @@ impl Store {
             .await?)
     }
 
+    pub async fn users(&self) -> Result<Vec<UserRecord>> {
+        Ok(sqlx::query_as::<_, UserRecord>(sqlx::AssertSqlSafe(format!("SELECT {USER_COLUMNS} FROM users ORDER BY id")))
+            .fetch_all(self.pool())
+            .await?)
+    }
+
+    /// Disables or re-enables an account; a disabled account's sessions stop working at once.
+    pub async fn set_user_disabled(&self, id: i64, disabled: bool) -> Result<bool> {
+        let done = sqlx::query("UPDATE users SET disabled = $1 WHERE id = $2 AND role <> 'owner'")
+            .bind(i64::from(disabled))
+            .bind(id)
+            .execute(self.pool())
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    pub async fn set_password(&self, id: i64, password_hash: &str) -> Result<()> {
+        sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2").bind(password_hash).bind(id)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// Ends every session of an account except one (after a password change).
+    pub async fn delete_other_sessions(&self, user_id: i64, keep_token_hash: &str) -> Result<()> {
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2")
+            .bind(user_id)
+            .bind(keep_token_hash)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
     /// Stores a pending or active TOTP secret; `None` removes it.
     pub async fn set_totp(&self, user_id: i64, secret: Option<&str>, enabled: bool) -> Result<()> {
         sqlx::query("UPDATE users SET totp_secret = $1, totp_enabled = $2, totp_last_step = NULL WHERE id = $3")

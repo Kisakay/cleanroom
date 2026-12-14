@@ -14,8 +14,8 @@ use axum::http::request::Parts;
 use axum::http::{header, StatusCode};
 use axum::Json;
 use cleanroom_api::{
-    AuthUser, Challenge, ChallengeRequest, DeviceInfo, DeviceLogin, EnrollDevice, LoginRequest, Me, Scope,
-    SessionToken, SetupRequest, TotpCode, TotpSetup,
+    AuthUser, Challenge, ChallengeRequest, ChangePassword, CreateUser, DeviceInfo, DeviceLogin, EnrollDevice,
+    LoginRequest, Me, Scope, SessionToken, SetupRequest, TotpCode, TotpSetup, UserInfo,
 };
 use cleanroom_auth::DevicePublicKey;
 use cleanroom_store::auth::{DeviceRecord, UserRecord};
@@ -405,6 +405,98 @@ pub async fn device_login(State(state): State<Arc<AppState>>, Json(request): Jso
     let allowed = role_scopes(&user.role);
     let scopes: Vec<Scope> = Scope::split(&device.scopes).into_iter().filter(|s| allowed.contains(s)).collect();
     Ok(Json(open_session(&state, &user, Some(device.id), scopes, DEVICE_SESSION).await?))
+}
+
+// --------------------------------------------------------------------------- accounts
+
+fn user_info(user: &UserRecord) -> UserInfo {
+    UserInfo { user: auth_user(user), disabled: user.disabled != 0 }
+}
+
+pub async fn users(State(state): State<Arc<AppState>>, caller: Caller) -> Result<Json<Vec<UserInfo>>, Failure> {
+    caller.require(Scope::Admin)?;
+    Ok(Json(state.store.users().await?.iter().map(user_info).collect()))
+}
+
+pub async fn create_user(State(state): State<Arc<AppState>>, caller: Caller, Json(request): Json<CreateUser>)
+                         -> Result<(StatusCode, Json<UserInfo>), Failure> {
+    caller.require_password_session()?;
+    if !["admin", "member", "guest"].contains(&request.role.as_str()) {
+        return Err(Failure(StatusCode::BAD_REQUEST, "The role must be admin, member or guest".into()));
+    }
+    if request.role == "admin" && caller.role != "owner" {
+        return Err(Failure(StatusCode::FORBIDDEN, "Only the owner can create administrators".into()));
+    }
+    if !valid_username(&request.username) {
+        return Err(Failure(StatusCode::BAD_REQUEST, "Use 1 to 64 letters, digits or . _ - @ for the username".into()));
+    }
+    cleanroom_auth::check_password_strength(&request.password)
+        .map_err(|error| Failure(StatusCode::BAD_REQUEST, error.to_string()))?;
+    if state.store.user_by_name(&request.username).await?.is_some() {
+        return Err(Failure(StatusCode::CONFLICT, "This username is taken".into()));
+    }
+    let password = request.password.clone();
+    let hash = tokio::task::spawn_blocking(move || cleanroom_auth::hash_password(&password))
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))??;
+    let id = state.store.create_user(&request.username, &hash, &request.role, &now()).await?;
+    audit(&state, Some(caller.user_id), "user_created", &format!("{id} {} {}", request.username, request.role)).await;
+    let user = state.store.user(id).await?.ok_or_else(|| anyhow::anyhow!("new account vanished"))?;
+    Ok((StatusCode::CREATED, Json(user_info(&user))))
+}
+
+async fn set_disabled(state: &AppState, caller: &Caller, id: i64, disabled: bool) -> Result<Json<UserInfo>, Failure> {
+    caller.require_password_session()?;
+    if id == caller.user_id {
+        return Err(Failure(StatusCode::BAD_REQUEST, "You cannot disable your own account".into()));
+    }
+    let target = state.store.user(id).await?.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "Account not found".into()))?;
+    if target.role == "admin" && caller.role != "owner" {
+        return Err(Failure(StatusCode::FORBIDDEN, "Only the owner can change administrators".into()));
+    }
+    if !state.store.set_user_disabled(id, disabled).await? {
+        return Err(Failure(StatusCode::FORBIDDEN, "The owner account cannot be disabled".into()));
+    }
+    audit(state, Some(caller.user_id), if disabled { "user_disabled" } else { "user_enabled" }, &id.to_string()).await;
+    let user = state.store.user(id).await?.ok_or_else(|| anyhow::anyhow!("account vanished"))?;
+    Ok(Json(user_info(&user)))
+}
+
+pub async fn disable_user(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(id): UrlPath<i64>)
+                          -> Result<Json<UserInfo>, Failure> {
+    set_disabled(&state, &caller, id, true).await
+}
+
+pub async fn enable_user(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(id): UrlPath<i64>)
+                         -> Result<Json<UserInfo>, Failure> {
+    set_disabled(&state, &caller, id, false).await
+}
+
+/// Changes the caller's password (password sessions only) and ends their other sessions.
+pub async fn change_password(State(state): State<Arc<AppState>>, caller: Caller, Json(request): Json<ChangePassword>)
+                             -> Result<StatusCode, Failure> {
+    if caller.device_id.is_some() {
+        return Err(Failure(StatusCode::FORBIDDEN, "Sign in with your password to change it".into()));
+    }
+    let user = state.store.user(caller.user_id).await?.ok_or_else(|| anyhow::anyhow!("account vanished"))?;
+    let (current, stored) = (request.current.clone(), user.password_hash.clone());
+    let matches = tokio::task::spawn_blocking(move || cleanroom_auth::verify_password(&current, &stored))
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    if !matches {
+        audit(&state, Some(user.id), "password_change_refused", "wrong current password").await;
+        return Err(Failure(StatusCode::FORBIDDEN, "Wrong current password".into()));
+    }
+    cleanroom_auth::check_password_strength(&request.new)
+        .map_err(|error| Failure(StatusCode::BAD_REQUEST, error.to_string()))?;
+    let new = request.new.clone();
+    let hash = tokio::task::spawn_blocking(move || cleanroom_auth::hash_password(&new))
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))??;
+    state.store.set_password(user.id, &hash).await?;
+    state.store.delete_other_sessions(user.id, &caller.token_hash).await?;
+    audit(&state, Some(user.id), "password_changed", "other sessions ended").await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Serialize)]

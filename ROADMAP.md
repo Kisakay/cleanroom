@@ -45,8 +45,9 @@ challenges, scoped sessions on every route, sign-in lockout and the audit log ar
 X25519MLKEM768 negotiated (checked with OpenSSL 3.5), provided or self-signed certificates, network binding only
 with TLS, security headers, and a one-time setup code for the owner account. The client side is done too: `cleanroom remote add|list|use|remove`,
 `setup`, `login`, `logout` and `server status|jobs|import|verify`, with certificate pinning and device keys in the
-system keyring. Remaining: roles beyond the owner, share links, the remote picker in the desktop app, then the web
-dashboard.
+system keyring. Roles are done as well: administrators create admin (owner only), member and guest accounts,
+disable and re-enable them (sessions end at once), and everyone can change their password (other sessions end).
+Remaining: share links (with the albums of phase 2), the remote picker in the desktop app, then the web dashboard.
 
 - **Cargo workspace.** Split the crate into `cleanroom-core` (engine, no UI), `cleanroom-server`, `cleanroom-cli`
   and `cleanroom-desktop`. The core stays a plain library that the other three call.

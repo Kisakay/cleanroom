@@ -104,6 +104,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/auth/challenge", post(auth::challenge))
         .route("/api/v1/auth/device-login", post(auth::device_login))
         .route("/api/v1/auth/audit", get(auth::audit_log))
+        .route("/api/v1/auth/users", get(auth::users).post(auth::create_user))
+        .route("/api/v1/auth/users/{id}/disable", post(auth::disable_user))
+        .route("/api/v1/auth/users/{id}/enable", post(auth::enable_user))
+        .route("/api/v1/auth/password", post(auth::change_password))
         .layer(axum::middleware::map_response(security_headers))
         .with_state(state)
 }

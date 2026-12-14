@@ -189,3 +189,64 @@ async fn invalid_device_keys_and_scopes_are_refused() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{request} {}", String::from_utf8_lossy(&body));
     }
 }
+
+async fn login_as(router: &axum::Router, username: &str, password: &str) -> (StatusCode, Option<SessionToken>) {
+    let (status, _, body) = send(router, "POST", "/api/v1/auth/login", None,
+                                 Some(json!({"username": username, "password": password}))).await;
+    (status, serde_json::from_slice(&body).ok())
+}
+
+#[tokio::test]
+async fn roles_accounts_and_password_changes() {
+    let (_env, router, state) = server().await;
+    let owner = owner_token(&router, &state).await;
+    for (name, role) in [("alice", "member"), ("guest", "guest")] {
+        let request = json!({"username": name, "password": "member password!", "role": role});
+        let (status, _, body) = send(&router, "POST", "/api/v1/auth/users", Some(&owner), Some(request)).await;
+        assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    }
+    let taken = json!({"username": "alice", "password": "member password!", "role": "member"});
+    assert_eq!(send(&router, "POST", "/api/v1/auth/users", Some(&owner), Some(taken)).await.0, StatusCode::CONFLICT);
+    let bad_role = json!({"username": "bob", "password": "member password!", "role": "owner"});
+    assert_eq!(send(&router, "POST", "/api/v1/auth/users", Some(&owner), Some(bad_role)).await.0, StatusCode::BAD_REQUEST);
+
+    let (_, alice) = login_as(&router, "alice", "member password!").await;
+    let alice = alice.unwrap();
+    assert_eq!(alice.scopes, [Scope::Read, Scope::Upload, Scope::Organise]);
+    let (_, guest) = login_as(&router, "guest", "member password!").await;
+    assert_eq!(guest.unwrap().scopes, [Scope::Read]);
+    assert_eq!(send(&router, "GET", "/api/v1/auth/users", Some(&alice.token), None).await.0, StatusCode::FORBIDDEN);
+    let sneaky = json!({"username": "mallory", "password": "member password!", "role": "admin"});
+    assert_eq!(send(&router, "POST", "/api/v1/auth/users", Some(&alice.token), Some(sneaky)).await.0, StatusCode::FORBIDDEN);
+
+    // An administrator manages members but cannot create administrators.
+    let admin = json!({"username": "ada", "password": "admin password!!", "role": "admin"});
+    assert_eq!(send(&router, "POST", "/api/v1/auth/users", Some(&owner), Some(admin)).await.0, StatusCode::CREATED);
+    let (_, ada) = login_as(&router, "ada", "admin password!!").await;
+    let ada = ada.unwrap();
+    let another = json!({"username": "eve", "password": "admin password!!", "role": "admin"});
+    assert_eq!(send(&router, "POST", "/api/v1/auth/users", Some(&ada.token), Some(another)).await.0, StatusCode::FORBIDDEN);
+
+    // Disabling ends the account's sessions; enabling restores access.
+    let (_, _, body) = send(&router, "GET", "/api/v1/auth/users", Some(&owner), None).await;
+    let users: Vec<cleanroom_api::UserInfo> = serde_json::from_slice(&body).unwrap();
+    let alice_id = users.iter().find(|u| u.user.username == "alice").unwrap().user.id;
+    let owner_id = users.iter().find(|u| u.user.username == OWNER).unwrap().user.id;
+    assert_eq!(send(&router, "POST", &format!("/api/v1/auth/users/{alice_id}/disable"), Some(&ada.token), None).await.0,
+               StatusCode::OK);
+    assert_eq!(send(&router, "GET", "/api/v1/stats", Some(&alice.token), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(login_as(&router, "alice", "member password!").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(send(&router, "POST", &format!("/api/v1/auth/users/{owner_id}/disable"), Some(&ada.token), None).await.0,
+               StatusCode::FORBIDDEN, "the owner cannot be disabled");
+    send(&router, "POST", &format!("/api/v1/auth/users/{alice_id}/enable"), Some(&ada.token), None).await;
+    assert_eq!(login_as(&router, "alice", "member password!").await.0, StatusCode::OK);
+
+    // A password change ends the other sessions and retires the old password.
+    let (_, second) = login_as(&router, OWNER, PASSWORD).await;
+    let change = json!({"current": PASSWORD, "new": "a brand new password"});
+    assert_eq!(send(&router, "POST", "/api/v1/auth/password", Some(&owner), Some(change)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(send(&router, "GET", "/api/v1/stats", Some(&second.unwrap().token), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(send(&router, "GET", "/api/v1/stats", Some(&owner), None).await.0, StatusCode::OK, "this session stays");
+    assert_eq!(login_as(&router, OWNER, PASSWORD).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(login_as(&router, OWNER, "a brand new password").await.0, StatusCode::OK);
+}
