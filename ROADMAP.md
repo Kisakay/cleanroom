@@ -142,7 +142,7 @@ The server works with either database.
 
 - The desktop app stays a **native Rust application** and becomes a client of the server (local or remote) through
   the `cleanroom-api` crate. It keeps what a browser cannot do: tray icon, device detection, start at login, and
-  running the local server. Whether it stays on egui or moves to GPUI is an open question (see below).
+  running the local server. It stays on egui.
 
 Done when: a library can be fully browsed and managed from a browser on another device, the desktop app and the CLI
 connect to a remote chosen by name with a scoped device token, and the full test suite passes on SQLite and
@@ -238,7 +238,7 @@ Decided:
 
 | Topic | Decision |
 |---|---|
-| Desktop app | Stays a native Rust app, client of the server, with tray, devices and the local server |
+| Desktop app | Stays a native Rust app on egui, client of the server, with tray, devices and the local server. GPUI was considered and rejected: no gain that matters for a gallery, a full rewrite, a less stable API and younger Windows support |
 | Web front-end | Rust compiled to WebAssembly, types shared with the server through `cleanroom-api` |
 | Passwords | Argon2id |
 | Device and server authentication | SLH-DSA (FIPS 205) challenge-response, short-lived session tokens |
@@ -249,8 +249,7 @@ Still open:
 
 | Question | Options | Leaning |
 |---|---|---|
-| Desktop UI toolkit | Keep egui (current code) or move to GPUI | To confirm |
-| Rust web framework | Leptos or Dioxus | Spike: bundle size, gallery scroll speed, server-side rendering, ecosystem |
+| Rust web framework | Leptos, Dioxus, or egui itself compiled to WebAssembly (one UI shared with the desktop app, but canvas-rendered: weaker accessibility, no native text selection, larger bundle) | Spike: bundle size, gallery scroll speed, accessibility, server-side rendering, code shared with the desktop |
 | SLH-DSA parameter set | `128s` (smaller signatures, slower signing) or `128f` (faster signing, larger signatures) | Measure sign-in time on a low-end phone and a desktop |
 | Multi-user | One owner only, or several accounts sharing a library | Owner plus scoped device tokens first; roles next |
 | Database access | `sqlx` for both databases, or `rusqlite` kept for SQLite plus a separate PostgreSQL layer | `sqlx`, one query set, tested on both |
