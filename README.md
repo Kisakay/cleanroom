@@ -1,0 +1,250 @@
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="Cleanroom" width="360">
+</p>
+
+<p align="center"><strong>A private photo and video library that sorts itself, without your files ever leaving your computer.</strong></p>
+
+<p align="center">
+  <a href="https://github.com/Kisakay/cleanroom/releases/latest">Download</a> ·
+  <a href="https://kisakay.github.io/cleanroom/">Website</a> ·
+  <a href="#command-line">CLI</a> ·
+  <a href="LICENSE">MIT licence</a>
+</p>
+
+---
+
+Cleanroom is a local gallery and sorter for photos and videos. Point it at folders, SD cards, phones or
+Google Takeout archives: it copies every unique item into a tidy `year/month` library, sets aside duplicates and
+near-duplicates, keeps the best version of each shot, and gives you a fast gallery to browse the result.
+
+Everything happens on your machine. There is no account, no cloud and no telemetry, and your source folders are
+never modified unless you explicitly ask Cleanroom to clean them up.
+
+Cleanroom is a single self-contained Rust binary for Windows and Linux. Nothing else is required; if `ffmpeg` is
+installed, it adds video previews, video duplicate detection and HEIC/AVIF decoding.
+
+## Features
+
+**Import from anywhere**
+- Folders, SD cards, USB drives and phones (MTP, through gvfs on Linux). When a device with a `DCIM` folder is
+  plugged in, Cleanroom offers to import it.
+- ZIP, TGZ, TAR.GZ and TAR archives, including Google Takeout exports, read without being modified.
+  Password-protected ZIPs (ZipCrypto and AES) are supported.
+- Dates are taken from EXIF, Google Photos JSON sidecars, video metadata, the file name, then a `YYYY/MM` path.
+- Dry runs (*simulate*) show what would be copied and how much space it needs, without touching anything.
+- Imports can be paused and resumed, and an interrupted import picks up where it stopped.
+- Optional folder watching: new files in a source folder are imported automatically once they are stable.
+
+**Duplicate detection**
+- Exact duplicates by SHA-256 of the whole file, so renamed copies are recognised.
+- Same pixels in another format (PNG, TIFF, BMP…) or with edited metadata.
+- Same shot, matched by capture time to the second (or better), camera, and a visual check.
+- Visually identical copies that were recompressed or resized (messaging apps, exports), including videos when
+  `ffmpeg` is available.
+- Three sensitivity levels: `exact`, `normal` (default) and `large`.
+- Bursts, photos taken at different moments and very uniform images are never merged; RAW files are only matched
+  when identical. When a better version of a photo arrives later, it takes the place of the old one.
+
+**Gallery**
+- Chronological timeline with search (file name, camera, tag, caption or date such as `2023-05`).
+- Filters, favourites, star ratings, tags, captions, albums and smart collections (screenshots, bursts, possibly
+  blurry, undated, large files, "on this day"…).
+- Full-screen viewer with zoom, slideshow, shooting information and lossless JPEG rotation.
+- Export to a folder or ZIP (optionally resized for sharing), side-by-side comparison, and a map of geotagged photos.
+
+**Library maintenance**
+- Deduplication review for an existing library: analyse, compare pairs side by side, apply, and undo.
+- Storage statistics, hard-link compaction of identical duplicates, cache cleanup, and source cleanup.
+- Integrity checks, re-organisation (`year/month`, `year/month/day`, `year`, `camera/year/month`), date fixing
+  for undated photos, merging another Cleanroom library, and incremental verified backups.
+- Runs in the system tray, with optional start at login, daily backup and a rolling integrity check that rereads every file once a month.
+- Everything is also available from a [command line](#command-line).
+
+## Screenshots
+
+<!-- Screenshots will go here once they are captured. Store them in docs/assets/screenshots/
+     (for example gallery.png, import.png, dedupe-review.png, storage.png) and reference them from this section. -->
+
+Screenshots are coming soon.
+
+## Install
+
+### Prebuilt binaries
+
+Download the archive for your platform from the
+[latest release](https://github.com/Kisakay/cleanroom/releases/latest) and extract it completely.
+
+- **Windows 10/11**: double-click `cleanroom.exe`.
+- **Linux**: run `./run-linux.sh` (or open `Cleanroom.desktop`). The launcher uses the bundled binary and shows
+  a readable message if something goes wrong.
+
+Optional: install `ffmpeg` and make sure it is on your `PATH` for video previews and HEIC/AVIF support.
+
+### Build from source
+
+With a [Rust toolchain](https://rustup.rs) installed:
+
+```sh
+git clone https://github.com/Kisakay/cleanroom.git
+cd cleanroom
+cargo build --release
+./target/release/cleanroom        # target\release\cleanroom.exe on Windows
+```
+
+The optional `heif` feature decodes HEIC/AVIF with libheif instead of `ffmpeg` (libheif must be installed):
+
+```sh
+cargo build --release --features heif
+```
+
+On Linux the launcher script also builds the program on first run if no binary is present.
+
+### NixOS
+
+The interface loads its graphics libraries at runtime (OpenGL, xkbcommon, Wayland, X11). On NixOS,
+`run-linux.sh` detects the system and starts Cleanroom inside a `nix-shell` that provides `libGL`,
+`libxkbcommon`, `wayland`, the X11 libraries (`libx11`, `libxcursor`, `libxi`, `libxrandr`) and `ffmpeg`, with
+`LD_LIBRARY_PATH` set accordingly. If you run the binary yourself, make sure these libraries are reachable.
+
+When building with rustup on NixOS, use the system linker:
+
+```sh
+RUSTFLAGS="-Clinker-features=-lld -Clink-self-contained=-linker" cargo build --release
+```
+
+## Quick start
+
+1. Start Cleanroom and choose a folder for your library. Cleanroom creates its layout inside it.
+2. Open **Import**, pick a source (a folder, a card, a phone or an archive) and click **Simulate** to preview, or
+   import straight away.
+3. Browse the result in the **Gallery**. Review near-duplicates of an existing library from **Deduplicate**.
+4. Drop new files into `inbox/`: watching it is enabled by default on a new installation.
+
+The same in a terminal:
+
+```sh
+cleanroom simulate ~/Pictures/Library /media/sdcard
+cleanroom import   ~/Pictures/Library /media/sdcard
+cleanroom stats    ~/Pictures/Library
+```
+
+## How it works
+
+### Library layout
+
+```text
+<library>/
+├── inbox/                     drop files here to have them imported
+├── dedup/                     one copy of every unique photo and video
+│   ├── 2024/
+│   │   └── 07/
+│   └── unknown-date/          items with no usable date
+├── duplicates/                copies set aside, never mixed with dedup
+└── .cleanroom/
+    ├── catalogue.sqlite       catalogue: hashes, dates, favourites, albums, tags…
+    ├── thumbnails/
+    ├── extracted-archives/    temporary, removed once an archive is fully imported
+    ├── last-import.json       report of the last import
+    └── map.html               generated map of geotagged photos
+```
+
+`dedup/` holds exactly one copy of each item, filed by year and month (or another layout you choose). Every copy
+that was recognised as a duplicate goes to `duplicates/`, so nothing is lost and nothing is mixed. By default,
+byte-identical duplicates are stored as hard links and take no extra space.
+
+### Duplicate detection levels
+
+| Level | What counts as a duplicate |
+|---|---|
+| `exact` | Identical content only (same SHA-256). |
+| `normal` (default) | Identical content, same pixels in another format or with other metadata, same shot confirmed visually, and recompressed or resized copies. |
+| `large` | Everything in `normal`, plus light edits and heavy compression. |
+
+### Safety
+
+- **Sources are left untouched** unless you opt in (`--delete-sources`, `--delete-archives`, `clean-source`, or the
+  matching options in the interface).
+- **Verified before deletion**: before a source file is removed, both the source and its copy in the library are
+  re-read and compared by SHA-256.
+- **Trash by default**: deletions go to the system trash and ask for confirmation. Permanent deletion requires
+  `--permanent`. The only exception is the opt-in "empty the device after import" option, which permanently
+  removes verified photos and videos from a card or phone because devices have no trash.
+- **Atomic copies**: files are written under a temporary name and only renamed into place once complete. An
+  existing file is never silently overwritten.
+- **Resumable imports**: copies are recorded in the catalogue before they start, so an interrupted import is
+  resumed and leftover partial files are cleaned up on the next run.
+- **Space check**: an import refuses to start if the disk does not have enough room.
+- **Gentle on disks**: bulk reads and writes are limited to 120 MB/s. Set `CLEANROOM_IO_MBPS` to change the limit,
+  or `0` to remove it.
+
+### Privacy
+
+Cleanroom makes no network requests during normal use. The only exception is the optional map: it opens in your
+browser and loads map tiles from OpenStreetMap and the Leaflet library from unpkg, after asking for confirmation
+the first time.
+
+### Supported formats
+
+- **Images**: JPEG, PNG, WebP, HEIC/HEIF, AVIF, GIF, BMP, TIFF. RAW files are filed too (previews depend on the
+  available codecs).
+- **Videos**: MP4, MOV, M4V, AVI, MKV, 3GP, MTS, WebM, MPEG, WMV.
+
+## Command line
+
+The same binary is a command-line tool as soon as it receives a command. Without arguments it opens the
+interface; `cleanroom --minimized` starts it in the system tray. `cleanroom <library> <source>` is a shortcut for
+`import`. Run `cleanroom <command> --help` for details.
+
+| Command | Description |
+|---|---|
+| `import <library> <source>` | Import and file a folder, device or archive. Options: `--sensitivity exact\|normal\|large`, `--exact` (same as `--sensitivity exact`), `--delete-sources` (trash imported and verified sources), `--delete-archives` (trash fully imported archives), `--password <pw>` (ZIP password, repeatable), `--ask-password` (prompt for protected ZIPs). |
+| `simulate <library> <source>` | Dry run: show what would be copied and the space needed, without touching anything. |
+| `watch <library> <source>` | Import new files automatically, without the interface. `--interval <seconds>` (default 60). |
+| `clean-source <library> <source>` | Remove source files that are already imported and verified. `--permanent` skips the trash. |
+| `clear-duplicates <library>` | Remove copies in `duplicates/` whose original is in `dedup/`. `--permanent` skips the trash. |
+| `find-duplicates <library>` | Look for near-duplicates already present in `dedup/`. |
+| `dedupe <library>` | Analyse an existing library for duplicates; add `--apply` to move them to `duplicates/`. |
+| `undo-dedupe <library>` | Put back the files moved by the last deduplication. |
+| `verify <library>` | Check integrity: damaged or missing files, files added by hand. |
+| `reorganize <library>` | Re-file the library. `--layout month\|day\|year\|camera`. |
+| `date <library>` | Suggest dates for undated photos; add `--apply` to use them. |
+| `merge <library> <other>` | Import another Cleanroom library with its favourites, albums, ratings and tags. |
+| `backup <library> <target>` | Incremental, verified backup (never deletes anything in the target). `--with-duplicates` includes `duplicates/`. |
+| `storage <library>` | Show disk usage of the library. |
+| `compact <library>` | Replace identical duplicates with hard links to reclaim space. |
+| `clean-cache <library>` | Remove orphaned thumbnails, finished extractions, temporary files; compact the catalogue. |
+| `stats <library>` | Show library statistics. |
+
+## Configuration and data
+
+| What | Where |
+|---|---|
+| User settings | `~/.cleanroom.json` |
+| Library catalogue, thumbnails, import report | `<library>/.cleanroom/` |
+| Logs | `~/.local/state/cleanroom/` on Linux, `%LOCALAPPDATA%\Cleanroom` on Windows |
+| Disk throughput limit | `CLEANROOM_IO_MBPS` environment variable (MB/s, `0` = unlimited) |
+
+## Upgrading from PhotoClair
+
+Cleanroom was previously called PhotoClair. Libraries created by PhotoClair are upgraded automatically the first
+time they are opened: folders and internal files are renamed to their new names, and the catalogue is backed up to
+`.cleanroom/catalogue-before-rename.sqlite` before it is updated. Settings from `~/.photoclair.json` are picked up
+automatically.
+
+## Building and testing
+
+```sh
+./dev/check.sh
+```
+
+This runs `cargo clippy --all-targets -- -D warnings` and `cargo test`. The engine (`src/core`) does not depend on
+the interface (`src/ui`, built with egui); the command line lives in `src/cli.rs`.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Please open an issue first for larger changes, keep pull requests
+focused, and make sure `./dev/check.sh` passes before submitting.
+
+## Licence
+
+Cleanroom is released under the [MIT licence](LICENSE). Copyright (c) 2026 Anaïs Saraiva.

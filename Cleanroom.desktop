@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Cleanroom
+Comment=View, deduplicate and sort photos
+Exec=sh -c 'app_dir=$(dirname "$1"); exec "$app_dir/run-linux.sh"' sh %k
+Icon=folder-pictures
+Terminal=true
+Categories=Graphics;Utility;
+StartupNotify=true

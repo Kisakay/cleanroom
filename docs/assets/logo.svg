@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 64" width="300" height="64" role="img" aria-labelledby="t">
+  <title id="t">Cleanroom</title>
+  <style>
+    .word { fill: #13201E; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 38px; font-weight: 700; letter-spacing: -0.5px; }
+    .room { fill: #0D6E63; }
+    @media (prefers-color-scheme: dark) {
+      .word { fill: #F6F8F7; }
+      .room { fill: #4FD1BD; }
+    }
+  </style>
+  <defs>
+    <clipPath id="photo"><path d="M12 23a6 6 0 0 1 6-6h28a6 6 0 0 1 6 6v26H12Z"/></clipPath>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="#0D6E63"/>
+  <path d="M12 23a6 6 0 0 1 6-6h28a6 6 0 0 1 6 6v26H12Z" fill="#F6F8F7"/>
+  <path clip-path="url(#photo)" d="M10 52V42L24.5 29.5 34 38.5 40.5 33 54 44.5V52Z" fill="#0D6E63"/>
+  <path d="M43 18.5Q43 24 48.5 24 43 24 43 29.5 43 24 37.5 24 43 24 43 18.5Z" fill="#F4B740"/>
+  <path d="M51.5 7Q51.5 10.5 55 10.5 51.5 10.5 51.5 14 51.5 10.5 48 10.5 51.5 10.5 51.5 7Z" fill="#F4B740"/>
+  <text x="80" y="45" class="word">clean<tspan class="room">room</tspan></text>
+</svg>
