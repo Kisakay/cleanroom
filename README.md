@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/Kisakay/cleanroom/releases/latest">Download</a> ·
-  <a href="https://kisakay.github.io/cleanroom/">Website</a> ·
+  <a href="https://cleanroom.v.bzh/">Website</a> ·
   <a href="#command-line">CLI</a> ·
   <a href="LICENSE">MIT licence</a>
 </p>
