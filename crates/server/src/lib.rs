@@ -5,6 +5,7 @@
 
 pub mod albums;
 pub mod auth;
+pub mod library;
 pub mod jobs;
 pub mod tls;
 
@@ -90,6 +91,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/stats", get(stats))
         .route("/api/v1/media", get(media))
         .route("/api/v1/thumbnail", get(thumbnail))
+        .route("/api/v1/storage", get(library::storage))
+        .route("/api/v1/duplicates", get(library::duplicates))
+        .route("/api/v1/duplicates/{id}", post(library::resolve))
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))
         .route("/api/v1/jobs/{id}", get(job))
         .route("/api/v1/jobs/{id}/cancel", post(cancel_job))
@@ -283,7 +287,7 @@ async fn submit_job(State(state): State<Arc<AppState>>, caller: Caller, Json(req
                     -> Result<(StatusCode, Json<Job>), Failure> {
     caller.require(match request.kind {
         JobKind::Import | JobKind::Simulate => Scope::Upload,
-        JobKind::Verify => Scope::Organise,
+        JobKind::Verify | JobKind::Scan => Scope::Organise,
     })?;
     let job = state.jobs.submit(request).await.map_err(|message| Failure(StatusCode::BAD_REQUEST, message))?;
     Ok((StatusCode::ACCEPTED, Json(job)))

@@ -240,6 +240,10 @@ fn validate(request: &JobRequest) -> Result<(), String> {
             Ok(())
         }
         JobKind::Verify => Ok(()),
+        JobKind::Scan if request.sensitivity.as_deref() == Some("exact") => {
+            Err("Searching for near-duplicates needs normal or large sensitivity".into())
+        }
+        JobKind::Scan => Ok(()),
     }
 }
 
@@ -259,6 +263,7 @@ fn execute(library: &Path, job: &Job, callback: Callback, cancel: Flag, pause: F
         JobKind::Import => sorter.import(source.ok_or_else(|| anyhow!("missing source"))?, false, false)?,
         JobKind::Simulate => sorter.simulate(source.ok_or_else(|| anyhow!("missing source"))?)?,
         JobKind::Verify => sorter.verify(false)?,
+        JobKind::Scan => sorter.scan_library()?,
     };
     drop(sorter);
     if job.kind != JobKind::Simulate {

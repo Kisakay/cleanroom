@@ -119,6 +119,8 @@ pub enum JobKind {
     Simulate,
     /// Integrity check of the whole library.
     Verify,
+    /// Search the library for near-duplicates, to review (`normal` or `large` sensitivity).
+    Scan,
 }
 
 /// `POST /api/v1/jobs`
@@ -179,11 +181,12 @@ impl JobKind {
             JobKind::Import => "import",
             JobKind::Simulate => "simulate",
             JobKind::Verify => "verify",
+            JobKind::Scan => "scan",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        [JobKind::Import, JobKind::Simulate, JobKind::Verify].into_iter().find(|kind| kind.as_str() == value)
+        [JobKind::Import, JobKind::Simulate, JobKind::Verify, JobKind::Scan].into_iter().find(|kind| kind.as_str() == value)
     }
 }
 
@@ -372,6 +375,16 @@ pub struct DeviceInfo {
     pub revoked: Option<String>,
 }
 
+/// One line of the audit log (`GET /api/v1/auth/audit`, newest first).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub id: i64,
+    pub at: String,
+    pub user_id: Option<i64>,
+    pub action: String,
+    pub detail: Option<String>,
+}
+
 /// `POST /api/v1/auth/challenge`
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChallengeRequest {
@@ -522,4 +535,67 @@ pub struct SharedAlbum {
     pub name: String,
     pub items: Vec<MediaItem>,
     pub expires: String,
+}
+
+// --------------------------------------------------------------------------- review and storage
+
+/// Two files found to be the same picture, waiting for a decision (`GET /api/v1/duplicates`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuplicatePair {
+    pub id: i64,
+    /// What the engine would keep, and the copy it would set aside.
+    pub keep_path: String,
+    pub other_path: String,
+    /// Why they match, for people (`Same picture, resized`...).
+    pub label: String,
+    pub keep_size: u64,
+    pub other_size: u64,
+    pub keep_dims: (u32, u32),
+    pub other_dims: (u32, u32),
+}
+
+/// What to do with a pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairAction {
+    /// Keep `keep_path`, set the other aside in `duplicates/`.
+    Confirm,
+    /// Keep the other one instead.
+    Swap,
+    /// They are different pictures: keep both.
+    Both,
+}
+
+impl PairAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PairAction::Confirm => "confirm",
+            PairAction::Swap => "swap",
+            PairAction::Both => "both",
+        }
+    }
+}
+
+/// `POST /api/v1/duplicates/{id}`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvePair {
+    pub action: PairAction,
+}
+
+/// One line of a storage breakdown: a label, how many files, how many bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageLine {
+    pub label: String,
+    pub count: i64,
+    pub bytes: i64,
+}
+
+/// `GET /api/v1/storage`: where the space goes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Storage {
+    pub by_kind: Vec<StorageLine>,
+    /// Newest year first; undated media under `unknown`.
+    pub by_year: Vec<StorageLine>,
+    /// The twelve cameras with the most bytes.
+    pub by_camera: Vec<StorageLine>,
 }

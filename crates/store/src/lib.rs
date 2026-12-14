@@ -136,6 +136,26 @@ impl Store {
     // ------------------------------------------------------------------ gallery
 
     /// Summary counters of the library.
+    /// Bytes and file counts by kind, year and camera.
+    pub async fn storage(&self) -> Result<cleanroom_api::Storage> {
+        macro_rules! lines {
+            ($label:expr, $order:expr, $limit:expr) => {
+                sqlx::query(concat!("SELECT ", $label, ", COUNT(*), CAST(COALESCE(SUM(size), 0) AS BIGINT) FROM media GROUP BY 1 ORDER BY ",
+                                    $order, $limit))
+            };
+        }
+        let collect = |rows: Vec<sqlx::any::AnyRow>| -> Result<Vec<cleanroom_api::StorageLine>> {
+            rows.iter()
+                .map(|r| Ok(cleanroom_api::StorageLine { label: r.try_get(0)?, count: r.try_get(1)?, bytes: r.try_get(2)? }))
+                .collect()
+        };
+        Ok(cleanroom_api::Storage {
+            by_kind: collect(lines!("kind", "3 DESC", "").fetch_all(&self.pool).await?)?,
+            by_year: collect(lines!("COALESCE(SUBSTR(date, 1, 4), 'unknown')", "1 DESC", "").fetch_all(&self.pool).await?)?,
+            by_camera: collect(lines!("COALESCE(camera, 'unknown')", "3 DESC, 1", " LIMIT 12").fetch_all(&self.pool).await?)?,
+        })
+    }
+
     pub async fn stats(&self) -> Result<LibraryStats> {
         let row = sqlx::query(
             "SELECT COUNT(*),

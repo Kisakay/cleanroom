@@ -21,7 +21,6 @@ use cleanroom_api::{
 use cleanroom_auth::DevicePublicKey;
 use cleanroom_store::auth::{DeviceRecord, UserRecord};
 use cleanroom_store::Store;
-use serde::Serialize;
 
 use crate::{AppState, Failure};
 
@@ -547,17 +546,8 @@ pub async fn change_password(State(state): State<Arc<AppState>>, caller: Caller,
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Serialize)]
-pub struct AuditEntry {
-    id: i64,
-    at: String,
-    user_id: Option<i64>,
-    action: String,
-    detail: Option<String>,
-}
-
-pub async fn audit_log(State(state): State<Arc<AppState>>, caller: Caller) -> Result<Json<Vec<AuditEntry>>, Failure> {
+pub async fn audit_log(State(state): State<Arc<AppState>>, caller: Caller) -> Result<Json<Vec<cleanroom_api::AuditEntry>>, Failure> {
     caller.require(Scope::Admin)?;
     let entries = state.store.audit_log(200).await?;
-    Ok(Json(entries.into_iter().map(|e| AuditEntry { id: e.id, at: e.at, user_id: e.user_id, action: e.action, detail: e.detail }).collect()))
+    Ok(Json(entries.into_iter().map(|e| cleanroom_api::AuditEntry { id: e.id, at: e.at, user_id: e.user_id, action: e.action, detail: e.detail }).collect()))
 }
