@@ -181,3 +181,17 @@ async fn share_links_open_one_album_read_only() {
     assert_eq!(ask("wrong guess").await, StatusCode::UNAUTHORIZED);
     assert_eq!(ask("open sesame").await, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn dashboard_routes_get_the_app_page() {
+    let env = Env::new();
+    let web = env.library.join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::write(web.join("index.html"), "<!doctype html><title>app</title>").unwrap();
+    let mut state = cleanroom_server::open(&env.library, None).await.unwrap();
+    state.web_root = Some(web);
+    let router = cleanroom_server::router(std::sync::Arc::new(state));
+    let (status, kind, body) = send(&router, "GET", "/s/some-share-token", None, None).await;
+    assert_eq!((status, kind.starts_with("text/html")), (StatusCode::OK, true), "a share link is a page of the app");
+    assert!(String::from_utf8(body).unwrap().contains("<title>app</title>"));
+}

@@ -125,7 +125,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         // The dashboard is a single-page app: unknown paths get index.html, the app routes them itself.
         Some(root) => api.fallback_service(
             tower_http::services::ServeDir::new(&root)
-                .not_found_service(tower_http::services::ServeFile::new(root.join("index.html"))),
+                .fallback(tower_http::services::ServeFile::new(root.join("index.html"))),
         ),
         None => api,
     };
