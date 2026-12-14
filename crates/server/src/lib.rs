@@ -1,19 +1,22 @@
 //! Cleanroom server: an HTTP API in front of one library.
 //!
-//! Until authentication exists (roadmap phase 1), the server only accepts a loopback address: it is reachable
-//! from this computer and nowhere else.
+//! Plain HTTP is only served on a loopback address (this computer). Any other address needs TLS (`tls` module):
+//! TLS 1.3 with the hybrid post-quantum key exchange X25519MLKEM768.
 
 pub mod auth;
 pub mod jobs;
+pub mod tls;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use axum::extract::{Path as UrlPath, Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -34,6 +37,28 @@ pub struct AppState {
     pub store: Store,
     pub jobs: Arc<Jobs>,
     pub auth: AuthState,
+    /// One-time code required to create the owner account, shown in the server console while no account exists:
+    /// on a network, the first person to reach the server must not become its owner.
+    setup_code: Mutex<Option<String>>,
+}
+
+impl AppState {
+    pub fn setup_code(&self) -> Option<String> {
+        self.setup_code.lock().unwrap().clone()
+    }
+
+    /// Consumes the setup code if `code` matches it (constant time).
+    pub(crate) fn take_setup_code(&self, code: &str) -> bool {
+        let mut stored = self.setup_code.lock().unwrap();
+        let matches = stored.as_deref().is_some_and(|expected| {
+            expected.len() == code.len()
+                && expected.bytes().zip(code.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+        });
+        if matches {
+            *stored = None;
+        }
+        matches
+    }
 }
 
 /// Opens a library for serving: the engine upgrades it first (folder names, legacy schema), exactly as the
@@ -51,7 +76,8 @@ pub async fn open(library: &Path, database_url: Option<&str>) -> Result<AppState
     store.migrate().await?;
     let jobs = Jobs::start(library.clone(), store.clone()).await?;
     let auth = AuthState::load(&store).await?;
-    Ok(AppState { library, store, jobs, auth })
+    let setup_code = (store.user_count().await? == 0).then(cleanroom_auth::new_token);
+    Ok(AppState { library, store, jobs, auth, setup_code: Mutex::new(setup_code) })
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -78,24 +104,57 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/auth/challenge", post(auth::challenge))
         .route("/api/v1/auth/device-login", post(auth::device_login))
         .route("/api/v1/auth/audit", get(auth::audit_log))
+        .layer(axum::middleware::map_response(security_headers))
         .with_state(state)
 }
 
-/// Serves until Ctrl+C. Refuses any address other than loopback while authentication does not exist.
-pub async fn serve(state: AppState, bind: SocketAddr) -> Result<()> {
-    if !bind.ip().is_loopback() {
-        return Err(anyhow!(
-            "Refusing to listen on {bind}: network access requires authentication, which is not available yet. \
-             Use a loopback address such as {DEFAULT_BIND}."
-        ));
+/// Headers sent with every response.
+async fn security_headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
     }
-    let listener = tokio::net::TcpListener::bind(bind).await.with_context(|| format!("listening on {bind}"))?;
-    log::info!("Serving {} on http://{bind}", state.library.display());
-    axum::serve(listener, router(Arc::new(state)))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    response
+}
+
+/// Serves until `shutdown` completes. Plain HTTP is refused on any address other than loopback.
+pub async fn serve(state: AppState, bind: SocketAddr, tls: Option<tls::Tls>,
+                   shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
+    let library = state.library.display().to_string();
+    let app = router(Arc::new(state));
+    match tls {
+        None => {
+            if !bind.ip().is_loopback() {
+                return Err(anyhow!(
+                    "Refusing to listen on {bind} without TLS: network access requires TLS \
+                     (--tls-self-signed, or --tls-cert and --tls-key). Plain HTTP is only served on a loopback \
+                     address such as {DEFAULT_BIND}."
+                ));
+            }
+            let listener = tokio::net::TcpListener::bind(bind).await.with_context(|| format!("listening on {bind}"))?;
+            log::info!("Serving {library} on http://{bind}");
+            axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
+        }
+        Some(tls) => {
+            let handle = axum_server::Handle::new();
+            let stopper = handle.clone();
+            tokio::spawn(async move {
+                shutdown.await;
+                stopper.graceful_shutdown(Some(Duration::from_secs(10)));
+            });
+            log::info!("Serving {library} on https://{bind} (certificate SHA-256 {})", tls.fingerprint);
+            axum_server::bind_rustls(bind, axum_server::tls_rustls::RustlsConfig::from_config(tls.config))
+                .handle(handle)
+                .serve(app.into_make_service())
+                .await
+                .with_context(|| format!("serving https on {bind}"))?;
+        }
+    }
     Ok(())
 }
 

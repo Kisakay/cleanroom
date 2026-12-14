@@ -198,6 +198,11 @@ pub async fn setup(State(state): State<Arc<AppState>>, Json(request): Json<Setup
     }
     cleanroom_auth::check_password_strength(&request.password)
         .map_err(|error| Failure(StatusCode::BAD_REQUEST, error.to_string()))?;
+    // Checked last, so that a request refused for another reason does not use up the one-time code.
+    if !state.take_setup_code(request.setup_code.trim()) {
+        audit(&state, None, "setup_refused", "wrong setup code").await;
+        return Err(Failure(StatusCode::FORBIDDEN, "Wrong setup code: use the one shown in the server console".into()));
+    }
     let password = request.password.clone();
     let hash = tokio::task::spawn_blocking(move || cleanroom_auth::hash_password(&password))
         .await

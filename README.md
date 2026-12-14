@@ -260,9 +260,17 @@ The code is a Cargo workspace:
 The `next` branch includes an early server, the start of the client/server version described in the roadmap:
 
 ```sh
+# On this computer only (plain HTTP on 127.0.0.1)
 cargo run -p cleanroom-server -- --library /path/to/library
-curl http://127.0.0.1:8740/api/v1/stats
+
+# On the network: HTTPS is required (self-signed certificate, or --tls-cert and --tls-key)
+cargo run -p cleanroom-server -- --library /path/to/library --bind 0.0.0.0:8740 \
+    --tls-self-signed --tls-name photos.local --tls-name 192.168.1.20
 ```
+
+At start the server prints its address, the SHA-256 fingerprint of its certificate (compare it on the client at
+the first connection), and, while no account exists, a one-time setup code: creating the owner account requires
+it, so that the first person to reach the server cannot take it over.
 
 | Endpoint | Purpose |
 |---|---|
@@ -279,14 +287,16 @@ curl -N http://127.0.0.1:8740/api/v1/events
 ```
 
 Every route except `/api/v1/health` needs a session: create the owner account once with
-`POST /api/v1/auth/setup`, then sign in with `POST /api/v1/auth/login` (password, plus a TOTP code if two-factor
+`POST /api/v1/auth/setup` (with the setup code), then sign in with `POST /api/v1/auth/login` (password, plus a TOTP code if two-factor
 authentication is on) and send `Authorization: Bearer <token>`. Devices enroll a hybrid Ed25519 + SLH-DSA
 (FIPS 205) key and sign in by signing a one-time challenge. Sessions carry scopes (`read`, `upload`, `organise`,
 `delete`, `admin`) checked on every route; failed sign-ins lock an account for 15 minutes, and sign-ins, device
 changes and two-factor changes are written to an audit log.
 
-Until TLS lands, the server still refuses to listen on anything but a loopback address, and the jobs it accepts
-never delete anything (sources and archives are always kept).
+HTTPS is TLS 1.3 only, with the hybrid post-quantum key exchange X25519MLKEM768 (ML-KEM, FIPS 203) preferred and
+X25519 as the fallback; responses carry HSTS, `nosniff`, `no-referrer` and `DENY` framing headers. Plain HTTP is
+refused on anything but a loopback address. Jobs accepted by the server never delete anything (sources and
+archives are always kept).
 
 ## Roadmap
 

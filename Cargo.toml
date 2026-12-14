@@ -69,6 +69,10 @@ argon2 = "0.5"
 hmac = "0.12"
 getrandom = "0.3"
 data-encoding = "2"
+rustls = "0.23"
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+rcgen = "0.14"
+tokio-rustls = "0.26"
 
 [profile.release]
 opt-level = 3

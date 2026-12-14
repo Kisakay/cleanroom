@@ -2,8 +2,6 @@
 
 mod support;
 
-use std::sync::Arc;
-
 use axum::http::StatusCode;
 use cleanroom_api::{Health, LibraryStats, MediaPage};
 use cleanroom_testkit::*;
@@ -17,9 +15,8 @@ async fn library_router() -> (Env, axum::Router, String) {
     assert_eq!(report["unique"], 2, "{report:#}");
     // The gallery table is filled by the catalogue indexer, as when the desktop app opens the library.
     cleanroom_core::catalog::Catalog::open(&env.library).unwrap().refresh(None, None, None).unwrap();
-    let state = cleanroom_server::open(&env.library, None).await.unwrap();
-    let router = cleanroom_server::router(Arc::new(state));
-    let token = owner_token(&router).await;
+    let (state, router) = app(&env.library).await;
+    let token = owner_token(&router, &state).await;
     (env, router, token)
 }
 
@@ -64,9 +61,9 @@ async fn thumbnails_are_built_and_paths_are_checked() {
 }
 
 #[tokio::test]
-async fn network_addresses_are_refused_without_authentication() {
+async fn network_addresses_are_refused_without_tls() {
     let env = Env::new();
     let state = cleanroom_server::open(&env.library, None).await.unwrap();
-    let error = cleanroom_server::serve(state, "0.0.0.0:0".parse().unwrap()).await.unwrap_err();
-    assert!(error.to_string().contains("requires authentication"), "{error:#}");
+    let error = cleanroom_server::serve(state, "0.0.0.0:0".parse().unwrap(), None, async {}).await.unwrap_err();
+    assert!(error.to_string().contains("requires TLS"), "{error:#}");
 }

@@ -1,6 +1,9 @@
 //! HTTP helpers for the server tests.
 #![allow(dead_code)]
 
+use std::path::Path;
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
@@ -23,10 +26,18 @@ pub async fn send(router: &axum::Router, method: &str, uri: &str, token: Option<
     (status, kind, response.into_body().collect().await.unwrap().to_bytes().to_vec())
 }
 
-/// Creates the owner account and returns its session token.
-pub async fn owner_token(router: &axum::Router) -> String {
-    let (status, _, body) = send(router, "POST", "/api/v1/auth/setup", None,
-                                 Some(serde_json::json!({"username": OWNER, "password": PASSWORD}))).await;
+/// A server on a library, with its state (setup code, store, jobs).
+pub async fn app(library: &Path) -> (Arc<cleanroom_server::AppState>, axum::Router) {
+    let state = Arc::new(cleanroom_server::open(library, None).await.unwrap());
+    let router = cleanroom_server::router(state.clone());
+    (state, router)
+}
+
+/// Creates the owner account with the server's one-time setup code and returns its session token.
+pub async fn owner_token(router: &axum::Router, state: &cleanroom_server::AppState) -> String {
+    let code = state.setup_code().expect("no account yet, so a setup code");
+    let request = serde_json::json!({"setup_code": code, "username": OWNER, "password": PASSWORD});
+    let (status, _, body) = send(router, "POST", "/api/v1/auth/setup", None, Some(request)).await;
     assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
     let session: serde_json::Value = serde_json::from_slice(&body).unwrap();
     session["token"].as_str().unwrap().to_string()

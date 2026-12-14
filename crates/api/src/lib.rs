@@ -276,6 +276,8 @@ impl Scope {
 /// `POST /api/v1/auth/setup`: creates the owner account; only possible while no account exists.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupRequest {
+    /// One-time code shown in the server console until the owner account exists.
+    pub setup_code: String,
     pub username: String,
     pub password: String,
 }

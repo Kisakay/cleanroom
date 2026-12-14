@@ -12,10 +12,10 @@ use cleanroom_testkit::*;
 use serde_json::json;
 use support::*;
 
-async fn server() -> (Env, axum::Router) {
+async fn server() -> (Env, axum::Router, Arc<cleanroom_server::AppState>) {
     let env = Env::new();
-    let router = cleanroom_server::router(Arc::new(cleanroom_server::open(&env.library, None).await.unwrap()));
-    (env, router)
+    let (state, router) = app(&env.library).await;
+    (env, router, state)
 }
 
 async fn login(router: &axum::Router, password: &str, totp: Option<String>) -> (StatusCode, Vec<u8>) {
@@ -26,7 +26,7 @@ async fn login(router: &axum::Router, password: &str, totp: Option<String>) -> (
 
 #[tokio::test]
 async fn every_route_but_health_needs_a_session() {
-    let (_env, router) = server().await;
+    let (_env, router, _state) = server().await;
     let (status, _, _) = send(&router, "GET", "/api/v1/health", None, None).await;
     assert_eq!(status, StatusCode::OK);
     for (method, uri) in [("GET", "/api/v1/stats"), ("GET", "/api/v1/media"), ("GET", "/api/v1/thumbnail?path=dedup/a.jpg"),
@@ -43,13 +43,19 @@ async fn every_route_but_health_needs_a_session() {
 
 #[tokio::test]
 async fn owner_setup_happens_once_with_a_strong_password() {
-    let (_env, router) = server().await;
-    let weak = json!({"username": "owner", "password": "short"});
+    let (_env, router, state) = server().await;
+    let code = state.setup_code().unwrap();
+    let weak = json!({"setup_code": code, "username": "owner", "password": "short"});
     assert_eq!(send(&router, "POST", "/api/v1/auth/setup", None, Some(weak)).await.0, StatusCode::BAD_REQUEST);
-    let odd = json!({"username": "own er/..", "password": PASSWORD});
+    let odd = json!({"setup_code": code, "username": "own er/..", "password": PASSWORD});
     assert_eq!(send(&router, "POST", "/api/v1/auth/setup", None, Some(odd)).await.0, StatusCode::BAD_REQUEST);
-    let token = owner_token(&router).await;
-    let again = json!({"username": "intruder", "password": PASSWORD});
+    let guessed = json!({"setup_code": "guessed", "username": "intruder", "password": PASSWORD});
+    assert_eq!(send(&router, "POST", "/api/v1/auth/setup", None, Some(guessed)).await.0, StatusCode::FORBIDDEN,
+               "without the console code, nobody becomes owner");
+    assert_eq!(state.setup_code().as_deref(), Some(code.as_str()), "refused requests do not use the code up");
+    let token = owner_token(&router, &state).await;
+    assert!(state.setup_code().is_none(), "the code is gone once used");
+    let again = json!({"setup_code": code, "username": "intruder", "password": PASSWORD});
     assert_eq!(send(&router, "POST", "/api/v1/auth/setup", None, Some(again)).await.0, StatusCode::CONFLICT);
 
     let (status, _, body) = send(&router, "GET", "/api/v1/auth/me", Some(&token), None).await;
@@ -61,8 +67,8 @@ async fn owner_setup_happens_once_with_a_strong_password() {
 
 #[tokio::test]
 async fn password_sign_in_logout_and_lockout() {
-    let (_env, router) = server().await;
-    owner_token(&router).await;
+    let (_env, router, state) = server().await;
+    owner_token(&router, &state).await;
 
     let (status, body) = login(&router, PASSWORD, None).await;
     assert_eq!(status, StatusCode::OK);
@@ -84,8 +90,8 @@ async fn password_sign_in_logout_and_lockout() {
 
 #[tokio::test]
 async fn two_factor_codes_are_required_and_single_use() {
-    let (_env, router) = server().await;
-    let token = owner_token(&router).await;
+    let (_env, router, state) = server().await;
+    let token = owner_token(&router, &state).await;
     let (status, _, body) = send(&router, "POST", "/api/v1/auth/totp/setup", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK);
     let setup: TotpSetup = serde_json::from_slice(&body).unwrap();
@@ -109,8 +115,8 @@ async fn two_factor_codes_are_required_and_single_use() {
 
 #[tokio::test]
 async fn device_enrollment_and_hybrid_sign_in() {
-    let (_env, router) = server().await;
-    let token = owner_token(&router).await;
+    let (_env, router, state) = server().await;
+    let token = owner_token(&router, &state).await;
     let key = DeviceKey::generate();
     let enroll = json!({"name": "Phone", "public_key": key.public_key().encode(), "scopes": ["read"]});
     let (status, _, body) = send(&router, "POST", "/api/v1/auth/devices", Some(&token), Some(enroll)).await;
@@ -171,8 +177,8 @@ async fn device_enrollment_and_hybrid_sign_in() {
 
 #[tokio::test]
 async fn invalid_device_keys_and_scopes_are_refused() {
-    let (_env, router) = server().await;
-    let token = owner_token(&router).await;
+    let (_env, router, state) = server().await;
+    let token = owner_token(&router, &state).await;
     let key = DeviceKey::generate().public_key().encode();
     for request in [
         json!({"name": "Phone", "public_key": "not a key", "scopes": ["read"]}),

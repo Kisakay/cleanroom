@@ -43,7 +43,7 @@ async fn import_job_runs_end_to_end_over_http() {
     let state = Arc::new(cleanroom_server::open(&env.library, None).await.unwrap());
     let mut events = state.jobs.subscribe();
     let router = cleanroom_server::router(state.clone());
-    let token = owner_token(&router).await;
+    let token = owner_token(&router, &state).await;
 
     let request = serde_json::json!({"kind": "import", "source": env.source.display().to_string()});
     let (status, body) = call(&router, &token, "POST", "/api/v1/jobs", Some(request)).await;
@@ -86,8 +86,8 @@ async fn import_job_runs_end_to_end_over_http() {
 #[tokio::test]
 async fn invalid_requests_are_refused() {
     let env = Env::new();
-    let router = cleanroom_server::router(Arc::new(cleanroom_server::open(&env.library, None).await.unwrap()));
-    let token = owner_token(&router).await;
+    let (state, router) = app(&env.library).await;
+    let token = owner_token(&router, &state).await;
     for request in [
         serde_json::json!({"kind": "import"}),
         serde_json::json!({"kind": "import", "source": "relative/folder"}),
@@ -161,8 +161,8 @@ async fn jobs_left_running_by_a_previous_run_are_marked_interrupted() {
 #[tokio::test]
 async fn events_endpoint_is_a_server_sent_event_stream() {
     let env = Env::new();
-    let router = cleanroom_server::router(Arc::new(cleanroom_server::open(&env.library, None).await.unwrap()));
-    let token = owner_token(&router).await;
+    let (state, router) = app(&env.library).await;
+    let token = owner_token(&router, &state).await;
     let request = Request::get("/api/v1/events").header("authorization", format!("Bearer {token}"));
     let response = router.oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
