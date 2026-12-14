@@ -81,7 +81,7 @@ tokio-rustls = "0.26"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json", "http2"] }
 webpki-roots = "1"
 tower-http = { version = "0.6", features = ["fs"] }
-keyring = { version = "3", features = ["async-secret-service", "tokio", "crypto-rust", "windows-native"] }
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust", "windows-native"] }
 
 [profile.release]
 opt-level = 3
