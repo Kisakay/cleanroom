@@ -223,10 +223,12 @@ Find and filter photos by what they show, with a model running on your machine.
   ROCm). The alternative to evaluate is a pure-Rust runtime (`candle` or `tract`), which avoids shipping a native
   library. Measured in [`dev/ai-spike`](dev/ai-spike/README.md) with CLIP ViT-B/32: ONNX Runtime embeds 52 photos a
   second on 4 cores (about 4 minutes for 13,000 photos from the cached thumbnails), candle 23 with identical results
-  and no native library, tract 14; the int8 model is faster but drifts. The choice between ONNX Runtime and candle
-  is pending.
+  and no native library, tract 14; the int8 model is faster but drifts. **Chosen: ONNX Runtime.**
 - **Model**: a CLIP or SigLIP image and text model with a permissive licence. A multilingual text encoder is worth
-  testing so that search works in any language. Each model's licence is checked before it is offered, and shown in
+  testing so that search works in any language. **Chosen: multilingual CLIP** (CLIP ViT-B/32 image encoder, MIT,
+  with sentence-transformers' multilingual text encoder, Apache 2.0): every French test query found its English
+  twin, at CLIP's speed. SigLIP 2 base matched it but indexes 6.7 times slower; it can be offered later as an
+  optional higher-quality model. Each model's licence is checked before it is offered, and shown in
   the app.
 - **Model manager**: models are downloaded on demand into the user data folder (`~/.local/share/cleanroom/models`),
   checked by SHA-256, and can be removed. No model ships in the binary, and nothing is downloaded unless you enable

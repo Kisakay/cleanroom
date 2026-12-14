@@ -54,3 +54,33 @@ batches of 16; preprocessing (resize, crop, normalise) is shared and costs about
 - **candle**: pure Rust, 3 MB, nothing native, exactly the same results; slower, and its GPU backends are CUDA and
   Metal only (not the AMD cards).
 - **tract**: the slowest and as large as ONNX Runtime: not worth it here.
+
+**Decision (December 2026): ONNX Runtime.**
+
+## Searching in any language
+
+Search must work in French as well as English. Two multilingual models with a permissive licence and an ONNX
+export were measured with ONNX Runtime on 4 cores, against CLIP ViT-B/32 (English) as the reference:
+
+- **Multilingual CLIP**: CLIP ViT-B/32's image encoder (MIT) with
+  `sentence-transformers/clip-ViT-B-32-multilingual-v1` (Apache 2.0) as the text encoder: DistilBERT multilingual,
+  mean pooling over the tokens, then a 768 → 512 projection into CLIP's space (`mclip`);
+- **SigLIP 2** base, patch 16, 224 px (`onnx-community/siglip2-base-patch16-224-ONNX`, Apache 2.0), Gemma
+  tokenizer, captions lower-cased and padded to 64 tokens (`siglip2`).
+
+The cross-language test takes 20 everyday photo searches ("un chat sur un canapé", "un ticket de caisse", "des
+enfants qui jouent"...) and checks that each French query lands next to its own English twin among the 20.
+
+| Model | Images/s, 4 cores | Caption | French → English | Downloads |
+|---|---:|---:|---:|---:|
+| CLIP ViT-B/32 (English) | 51.8 | 18 ms | 18/20 | 606 MB |
+| Multilingual CLIP | 52.0 | 9 ms | 20/20 | 891 MB (int8 text encoder: 487 MB) |
+| SigLIP 2 base | 7.8 | 34 ms | 20/20 | 1,535 MB |
+
+English CLIP sends "un ticket de caisse" and "des enfants qui jouent" to "a pizza". Both multilingual models get
+every query right; multilingual CLIP indexes as fast as CLIP (same image encoder) and answers a search in 9 ms,
+while SigLIP 2 is 6.7 times slower to index (about 27 minutes for 12,854 photos on 4 cores) and three times larger,
+in exchange for a stronger model on real photos according to its published benchmarks.
+
+**Default model: multilingual CLIP.** SigLIP 2 can come later as an optional higher-quality model in the model
+manager.

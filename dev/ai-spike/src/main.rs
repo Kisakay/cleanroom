@@ -32,7 +32,39 @@ const CAPTIONS: [&str; 6] = [
     "a photo of a dog",
     "a page of text",
 ];
+const CAPTIONS_FR: [&str; 6] = [
+    "un carré rouge",
+    "un cercle bleu",
+    "un damier noir et blanc",
+    "une bande verte",
+    "une photo d'un chien",
+    "une page de texte",
+];
 const EXPECTED: [usize; 4] = [0, 1, 2, 3];
+
+/// Everyday photo searches in French and English: a French query should land next to its English twin.
+const QUERIES: [(&str, &str); 20] = [
+    ("un chat sur un canapé", "a cat on a sofa"),
+    ("la plage au coucher du soleil", "the beach at sunset"),
+    ("un gâteau d'anniversaire", "a birthday cake"),
+    ("des montagnes enneigées", "snowy mountains"),
+    ("un chien qui court dans l'herbe", "a dog running in the grass"),
+    ("une voiture rouge", "a red car"),
+    ("un bébé qui dort", "a sleeping baby"),
+    ("un repas au restaurant", "a meal at a restaurant"),
+    ("la tour Eiffel la nuit", "the Eiffel tower at night"),
+    ("un ticket de caisse", "a shop receipt"),
+    ("une capture d'écran de téléphone", "a phone screenshot"),
+    ("des feux d'artifice", "fireworks"),
+    ("un mariage", "a wedding"),
+    ("une forêt en automne", "a forest in autumn"),
+    ("un bateau sur un lac", "a boat on a lake"),
+    ("des enfants qui jouent", "children playing"),
+    ("un selfie de groupe", "a group selfie"),
+    ("une pizza", "a pizza"),
+    ("un vélo", "a bicycle"),
+    ("de la neige dans la rue", "snow in the street"),
+];
 
 // --------------------------------------------------------------------------- inputs
 
@@ -123,8 +155,16 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 
 /// Embeds a batch of preprocessed pictures (`count` × 3 × 224 × 224) and one caption.
 trait Engine {
+    /// The model's own preprocessing (CLIP's by default).
+    fn pixels(&self, image: &RgbImage) -> Vec<f32> {
+        pixels(image)
+    }
     fn images(&mut self, batch: &[f32], count: usize) -> Result<Vec<Vec<f32>>>;
     fn text(&mut self, ids: &[i64]) -> Result<Vec<f32>>;
+    /// A caption, tokenized the model's way (CLIP's by default).
+    fn caption(&mut self, tokenizer: &tokenizers::Tokenizer, text: &str) -> Result<Vec<f32>> {
+        self.text(&tokens(tokenizer, text)?)
+    }
 }
 
 #[allow(dead_code)]
@@ -269,12 +309,161 @@ mod tract_runtime {
     }
 }
 
+/// Multilingual candidates, both run with ONNX Runtime.
+#[cfg(feature = "ort")]
+mod multilingual {
+    use super::*;
+    use ort::session::Session;
+    use ort::value::Tensor;
+
+    fn session(environment: &ort::environment::Environment, path: &Path) -> Result<Session> {
+        let mut builder = Session::builder(environment).map_err(|e| anyhow!("{e}"))?;
+        if let Some(threads) = std::env::var("SPIKE_THREADS").ok().and_then(|t| t.parse().ok()) {
+            builder = builder.with_intra_threads(threads).map_err(|e| anyhow!("{e}"))?;
+        }
+        builder.commit_from_file(path).map_err(|e| anyhow!("{e}"))
+    }
+
+    /// A single F32 tensor from a safetensors file (8-byte header length, JSON header, raw data).
+    fn safetensor(path: &Path, name: &str) -> Result<(Vec<usize>, Vec<f32>)> {
+        let bytes = std::fs::read(path)?;
+        let length = u64::from_le_bytes(bytes[..8].try_into()?) as usize;
+        let header: serde_json::Value = serde_json::from_slice(&bytes[8..8 + length])?;
+        let entry = &header[name];
+        let shape: Vec<usize> =
+            entry["shape"].as_array().context("shape")?.iter().map(|d| d.as_u64().unwrap() as usize).collect();
+        let start = entry["data_offsets"][0].as_u64().context("offsets")? as usize;
+        let end = entry["data_offsets"][1].as_u64().context("offsets")? as usize;
+        let data = bytes[8 + length + start..8 + length + end]
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        Ok((shape, data))
+    }
+
+    /// CLIP ViT-B/32's image encoder with sentence-transformers' multilingual text encoder (DistilBERT, mean
+    /// pooling, then a 768 → 512 projection), trained to land in CLIP's space. Models folder: `text_model.onnx`,
+    /// `tokenizer.json`, `dense.safetensors`; the image encoder is `../vision_model.onnx`.
+    pub struct MultilingualClip {
+        vision: Session,
+        text: Session,
+        dense: Vec<f32>,
+        _environment: ort::environment::Environment,
+    }
+
+    impl MultilingualClip {
+        pub fn new(models: &Path) -> Result<Self> {
+            let environment = ort::init().build().map_err(|e| anyhow!("{e}"))?;
+            let (shape, dense) = safetensor(&models.join("dense.safetensors"), "linear.weight")?;
+            if shape != [512, 768] {
+                bail!("unexpected projection shape {shape:?}");
+            }
+            Ok(Self {
+                vision: session(&environment, &models.join("../vision_model.onnx"))?,
+                text: session(&environment, &models.join("text_model.onnx"))?,
+                dense,
+                _environment: environment,
+            })
+        }
+    }
+
+    impl Engine for MultilingualClip {
+        fn images(&mut self, batch: &[f32], count: usize) -> Result<Vec<Vec<f32>>> {
+            let input = Tensor::from_array((vec![count as i64, 3, SIZE as i64, SIZE as i64], batch.to_vec()))?;
+            let outputs = self.vision.run(ort::inputs!["pixel_values" => input])?;
+            let (_, flat) = outputs["image_embeds"].try_extract_tensor::<f32>()?;
+            Ok(rows(flat, count))
+        }
+
+        fn text(&mut self, _ids: &[i64]) -> Result<Vec<f32>> {
+            bail!("captions go through caption()")
+        }
+
+        fn caption(&mut self, tokenizer: &tokenizers::Tokenizer, text: &str) -> Result<Vec<f32>> {
+            let encoding = tokenizer.encode(text, true).map_err(|e| anyhow!("{e}"))?;
+            let ids: Vec<i64> = encoding.get_ids().iter().map(|&i| i as i64).collect();
+            let n = ids.len();
+            let ids = Tensor::from_array((vec![1i64, n as i64], ids))?;
+            let mask = Tensor::from_array((vec![1i64, n as i64], vec![1i64; n]))?;
+            let outputs = self.text.run(ort::inputs!["input_ids" => ids, "attention_mask" => mask])?;
+            let (_, hidden) = outputs["last_hidden_state"].try_extract_tensor::<f32>()?;
+            let mut mean = vec![0f32; 768];
+            for token in hidden.chunks_exact(768) {
+                for (m, v) in mean.iter_mut().zip(token) {
+                    *m += v / n as f32;
+                }
+            }
+            Ok(self.dense.chunks_exact(768).map(|row| row.iter().zip(&mean).map(|(w, x)| w * x).sum()).collect())
+        }
+    }
+
+    /// SigLIP 2 base, patch 16, 224 px (Gemma tokenizer, many languages). Models folder: `vision_model.onnx`,
+    /// `text_model.onnx`, `tokenizer.json`.
+    pub struct Siglip2 {
+        vision: Session,
+        text: Session,
+        _environment: ort::environment::Environment,
+    }
+
+    impl Siglip2 {
+        pub fn new(models: &Path) -> Result<Self> {
+            let environment = ort::init().build().map_err(|e| anyhow!("{e}"))?;
+            Ok(Self {
+                vision: session(&environment, &models.join("vision_model.onnx"))?,
+                text: session(&environment, &models.join("text_model.onnx"))?,
+                _environment: environment,
+            })
+        }
+    }
+
+    impl Engine for Siglip2 {
+        /// SigLIP: straight resize to 224 × 224 (bilinear, no crop), values scaled to [-1, 1].
+        fn pixels(&self, image: &RgbImage) -> Vec<f32> {
+            let resized = image::imageops::resize(image, SIZE as u32, SIZE as u32, FilterType::Triangle);
+            let mut out = vec![0f32; 3 * SIZE * SIZE];
+            for (x, y, pixel) in resized.enumerate_pixels() {
+                for c in 0..3 {
+                    out[c * SIZE * SIZE + y as usize * SIZE + x as usize] = pixel[c] as f32 / 127.5 - 1.0;
+                }
+            }
+            out
+        }
+
+        fn images(&mut self, batch: &[f32], count: usize) -> Result<Vec<Vec<f32>>> {
+            let input = Tensor::from_array((vec![count as i64, 3, SIZE as i64, SIZE as i64], batch.to_vec()))?;
+            let outputs = self.vision.run(ort::inputs!["pixel_values" => input])?;
+            let (_, flat) = outputs["pooler_output"].try_extract_tensor::<f32>()?;
+            Ok(rows(flat, count))
+        }
+
+        fn text(&mut self, _ids: &[i64]) -> Result<Vec<f32>> {
+            bail!("captions go through caption()")
+        }
+
+        /// Lower-cased, padded to 64 tokens as SigLIP 2 was trained.
+        fn caption(&mut self, tokenizer: &tokenizers::Tokenizer, text: &str) -> Result<Vec<f32>> {
+            let encoding = tokenizer.encode(text.to_lowercase(), true).map_err(|e| anyhow!("{e}"))?;
+            let mut ids: Vec<i64> = encoding.get_ids().iter().map(|&i| i as i64).collect();
+            ids.truncate(64);
+            ids.resize(64, 0);
+            let ids = Tensor::from_array((vec![1i64, 64], ids))?;
+            let outputs = self.text.run(ort::inputs!["input_ids" => ids])?;
+            let (_, flat) = outputs["pooler_output"].try_extract_tensor::<f32>()?;
+            Ok(flat.to_vec())
+        }
+    }
+}
+
 fn open(_models: &Path, name: &str) -> Result<Box<dyn Engine>> {
     Ok(match name {
         #[cfg(feature = "ort")]
         "ort" => Box::new(onnx_runtime::Ort::new(_models, false)?),
         #[cfg(feature = "ort")]
         "ort-int8" => Box::new(onnx_runtime::Ort::new(_models, true)?),
+        #[cfg(feature = "ort")]
+        "mclip" => Box::new(multilingual::MultilingualClip::new(_models)?),
+        #[cfg(feature = "ort")]
+        "siglip2" => Box::new(multilingual::Siglip2::new(_models)?),
         #[cfg(feature = "candle")]
         "candle" => Box::new(candle_runtime::Candle::new(_models)?),
         #[cfg(feature = "tract")]
@@ -292,23 +481,45 @@ fn run(models: &Path, name: &str, results: &Path) -> Result<()> {
     let load_ms = started.elapsed().as_secs_f64() * 1e3;
 
     // Agreement and sense: test pictures against captions.
-    let tests: Vec<f32> = test_pictures().iter().flat_map(pixels).collect();
+    let tests: Vec<f32> = test_pictures().iter().flat_map(|p| runtime.pixels(p)).collect();
     let image_embeddings = runtime.images(&tests, 4)?;
-    let ids: Vec<Vec<i64>> = CAPTIONS.iter().map(|c| tokens(&tokenizer, c)).collect::<Result<_>>()?;
-    let text_embeddings: Vec<Vec<f32>> = ids.iter().map(|ids| runtime.text(ids)).collect::<Result<_>>()?;
-    let mut correct = 0;
-    let mut best = Vec::new();
-    for (i, image) in image_embeddings.iter().enumerate() {
-        let scores: Vec<f32> = text_embeddings.iter().map(|t| cosine(image, t)).collect();
+    let text_embeddings: Vec<Vec<f32>> =
+        CAPTIONS.iter().map(|c| runtime.caption(&tokenizer, c)).collect::<Result<_>>()?;
+    let french: Vec<Vec<f32>> = CAPTIONS_FR.iter().map(|c| runtime.caption(&tokenizer, c)).collect::<Result<_>>()?;
+    let score = |captions: &[Vec<f32>], names: &[&'static str]| {
+        let mut correct = 0;
+        let mut best = Vec::new();
+        for (i, image) in image_embeddings.iter().enumerate() {
+            let scores: Vec<f32> = captions.iter().map(|t| cosine(image, t)).collect();
+            let top = (0..scores.len()).max_by(|&a, &b| scores[a].total_cmp(&scores[b])).unwrap();
+            correct += usize::from(top == EXPECTED[i]);
+            best.push(names[top]);
+        }
+        (correct, best)
+    };
+    let (correct, best) = score(&text_embeddings, &CAPTIONS);
+    let (correct_fr, best_fr) = score(&french, &CAPTIONS_FR);
+    // How close a French caption lands to its English twin (1 = the same place).
+    let twins = text_embeddings.iter().zip(&french).map(|(a, b)| cosine(a, b)).fold(f32::MAX, f32::min);
+    let english: Vec<Vec<f32>> = QUERIES.iter().map(|(_, en)| runtime.caption(&tokenizer, en)).collect::<Result<_>>()?;
+    let mut crosslingual = 0;
+    let mut misses = Vec::new();
+    for (i, (fr, _)) in QUERIES.iter().enumerate() {
+        let query = runtime.caption(&tokenizer, fr)?;
+        let scores: Vec<f32> = english.iter().map(|en| cosine(&query, en)).collect();
         let top = (0..scores.len()).max_by(|&a, &b| scores[a].total_cmp(&scores[b])).unwrap();
-        correct += usize::from(top == EXPECTED[i]);
-        best.push(CAPTIONS[top]);
+        if top == i {
+            crosslingual += 1;
+        } else {
+            misses.push(format!("{fr} → {}", QUERIES[top].1));
+        }
     }
 
     // Throughput: preprocessing and inference timed apart.
     let photos = load_pictures(BATCH * BATCHES);
     let started = Instant::now();
-    let batches: Vec<Vec<f32>> = photos.chunks(BATCH).map(|chunk| chunk.iter().flat_map(pixels).collect()).collect();
+    let batches: Vec<Vec<f32>> =
+        photos.chunks(BATCH).map(|chunk| chunk.iter().flat_map(|p| runtime.pixels(p)).collect()).collect();
     let preprocess_ms = started.elapsed().as_secs_f64() * 1e3 / photos.len() as f64;
     runtime.images(&batches[0], BATCH)?; // warm-up
     let started = Instant::now();
@@ -318,11 +529,11 @@ fn run(models: &Path, name: &str, results: &Path) -> Result<()> {
     let images_per_second = photos.len() as f64 / started.elapsed().as_secs_f64();
     let started = Instant::now();
     for _ in 0..3 {
-        for ids in &ids {
-            runtime.text(ids)?;
+        for caption in CAPTIONS {
+            runtime.caption(&tokenizer, caption)?;
         }
     }
-    let text_ms = started.elapsed().as_secs_f64() * 1e3 / (3 * ids.len()) as f64;
+    let text_ms = started.elapsed().as_secs_f64() * 1e3 / (3 * CAPTIONS.len()) as f64;
 
     let summary = json!({
         "runtime": name,
@@ -333,6 +544,11 @@ fn run(models: &Path, name: &str, results: &Path) -> Result<()> {
         "caption_ms": (text_ms * 10.0).round() / 10.0,
         "test_pictures_right": format!("{correct}/4"),
         "best_captions": best,
+        "test_pictures_right_in_french": format!("{correct_fr}/4"),
+        "best_captions_in_french": best_fr,
+        "french_english_lowest_cosine": (twins * 1000.0).round() / 1000.0,
+        "french_queries_finding_their_english_twin": format!("{crosslingual}/{}", QUERIES.len()),
+        "french_misses": misses,
     });
     println!("{summary}");
     let out = json!({"summary": summary, "images": image_embeddings, "captions": text_embeddings});
@@ -363,6 +579,19 @@ fn main() -> Result<()> {
     match args.get(1).map(String::as_str) {
         Some("run") if args.len() == 5 => run(Path::new(&args[2]), &args[3], Path::new(&args[4])),
         Some("compare") if args.len() == 4 => compare(Path::new(&args[2]), Path::new(&args[3])),
+        #[cfg(feature = "ort")]
+        Some("describe") if args.len() == 3 => {
+            let environment = ort::init().build().map_err(|e| anyhow!("{e}"))?;
+            let session = ort::session::Session::builder(&environment).map_err(|e| anyhow!("{e}"))?
+                .commit_from_file(&args[2]).map_err(|e| anyhow!("{e}"))?;
+            for input in session.inputs() {
+                println!("input  {} {:?}", input.name(), input.dtype());
+            }
+            for output in session.outputs() {
+                println!("output {} {:?}", output.name(), output.dtype());
+            }
+            Ok(())
+        }
         _ => bail!("usage: cleanroom-ai-spike run <models> <ort|ort-int8|candle|tract> <results.json> | compare <a> <b>"),
     }
 }
