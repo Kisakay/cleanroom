@@ -1,25 +1,23 @@
-[package]
-name = "cleanroom"
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/cli", "crates/app", "crates/testkit"]
+default-members = ["crates/app"]
+
+[workspace.package]
 version = "3.0.0"
 edition = "2021"
-description = "A private photo and video library that sorts itself: duplicates, dates and albums, without your files ever leaving your computer."
 license = "MIT"
-default-run = "cleanroom"
+repository = "https://github.com/Kisakay/cleanroom"
+homepage = "https://cleanroom.v.bzh/"
 
-[lib]
-name = "cleanroom"
-path = "src/lib.rs"
+[workspace.lints.clippy]
+type_complexity = "allow"
+chunks_exact_to_as_chunks = "allow"
 
-[[bin]]
-name = "cleanroom"
-path = "src/main.rs"
-
-[features]
-default = []
-# Native HEIC/AVIF decoding through libheif (otherwise ffmpeg, when installed).
-heif = ["dep:libheif-rs"]
-
-[dependencies]
+[workspace.dependencies]
+cleanroom-core = { path = "crates/core" }
+cleanroom-cli = { path = "crates/cli" }
+cleanroom-testkit = { path = "crates/testkit" }
 anyhow = "1"
 thiserror = "2"
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }
@@ -49,23 +47,13 @@ fastrand = "2"
 open = "5"
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "persistence"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
-libheif-rs = { version = "2", optional = true }
-
-[target.'cfg(unix)'.dependencies]
+libheif-rs = "2"
 libc = "0.2"
-
-[target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3", features = ["blocking"] }
 notify-rust = "4"
-
-[target.'cfg(windows)'.dependencies]
 tray-icon = "0.20"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Console"] }
+windows-sys = "0.59"
 winapi-util = "0.1"
-notify-rust = "4"
-
-[dev-dependencies]
-tempfile = "3"
 
 [profile.release]
 opt-level = 3

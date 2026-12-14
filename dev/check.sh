@@ -6,5 +6,5 @@ cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 if [ -e /etc/NIXOS ]; then
     export RUSTFLAGS="${RUSTFLAGS:--Clinker-features=-lld -Clink-self-contained=-linker}"
 fi
-cargo clippy --all-targets --quiet -- -D warnings
-cargo test --quiet
+cargo clippy --workspace --all-targets --quiet -- -D warnings
+cargo test --workspace --quiet

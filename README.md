@@ -94,7 +94,7 @@ cargo build --release
 The optional `heif` feature decodes HEIC/AVIF with libheif instead of `ffmpeg` (libheif must be installed):
 
 ```sh
-cargo build --release --features heif
+cargo build --release -p cleanroom --features heif
 ```
 
 On Linux the launcher script also builds the program on first run if no binary is present.
@@ -237,8 +237,16 @@ automatically.
 ./dev/check.sh
 ```
 
-This runs `cargo clippy --all-targets -- -D warnings` and `cargo test`. The engine (`src/core`) does not depend on
-the interface (`src/ui`, built with egui); the command line lives in `src/cli.rs`.
+This runs `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
+
+The code is a Cargo workspace:
+
+| Crate | Path | Role |
+|---|---|---|
+| `cleanroom-core` | `crates/core` | Engine: import, duplicate detection, catalogue, library maintenance and upgrades. No user interface. |
+| `cleanroom-cli` | `crates/cli` | Command line, on top of the engine. |
+| `cleanroom` | `crates/app` | The `cleanroom` binary: desktop app (egui) and command line. |
+| `cleanroom-testkit` | `crates/testkit` | Fixtures shared by the integration tests (not published). |
 
 ## Roadmap
 

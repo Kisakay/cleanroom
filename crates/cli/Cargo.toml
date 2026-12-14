@@ -1,0 +1,18 @@
+[package]
+name = "cleanroom-cli"
+description = "Cleanroom command line."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cleanroom-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+rpassword.workspace = true

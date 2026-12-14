@@ -661,10 +661,47 @@ name = "cleanroom"
 version = "3.0.0"
 dependencies = [
  "anyhow",
+ "chrono",
+ "cleanroom-cli",
+ "cleanroom-core",
+ "cleanroom-testkit",
+ "eframe",
+ "fastrand",
+ "fs4",
+ "image",
+ "ksni",
+ "libc",
+ "log",
+ "notify-rust",
+ "open",
+ "rfd",
+ "serde_json",
+ "tempfile",
+ "tray-icon",
+ "winapi-util",
+ "windows-sys 0.59.0",
+ "zip",
+]
+
+[[package]]
+name = "cleanroom-cli"
+version = "3.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "cleanroom-core",
+ "rpassword",
+ "serde_json",
+]
+
+[[package]]
+name = "cleanroom-core"
+version = "3.0.0"
+dependencies = [
+ "anyhow",
  "blake2",
  "chrono",
- "clap",
- "eframe",
+ "cleanroom-testkit",
  "fastrand",
  "flate2",
  "fs4",
@@ -673,16 +710,11 @@ dependencies = [
  "image",
  "jpeg-decoder",
  "kamadak-exif",
- "ksni",
  "libc",
  "libheif-rs",
  "little_exif",
  "log",
- "notify-rust",
- "open",
  "regex",
- "rfd",
- "rpassword",
  "rusqlite",
  "serde",
  "serde_json",
@@ -692,9 +724,25 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "trash",
- "tray-icon",
  "winapi-util",
  "windows-sys 0.59.0",
+ "zip",
+]
+
+[[package]]
+name = "cleanroom-testkit"
+version = "3.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "cleanroom-core",
+ "fastrand",
+ "flate2",
+ "image",
+ "rusqlite",
+ "serde_json",
+ "tar",
+ "tempfile",
  "zip",
 ]
 

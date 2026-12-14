@@ -1,0 +1,58 @@
+[package]
+name = "cleanroom"
+description = "A private photo and video library that sorts itself: duplicates, dates and albums, without your files ever leaving your computer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+default-run = "cleanroom"
+
+[lints]
+workspace = true
+
+[lib]
+name = "cleanroom"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cleanroom"
+path = "src/main.rs"
+
+[features]
+default = []
+heif = ["cleanroom-core/heif"]
+
+[dependencies]
+cleanroom-core.workspace = true
+cleanroom-cli.workspace = true
+anyhow.workspace = true
+image.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+fs4.workspace = true
+log.workspace = true
+tempfile.workspace = true
+fastrand.workspace = true
+open.workspace = true
+eframe.workspace = true
+rfd.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni.workspace = true
+notify-rust.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tray-icon.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Console"] }
+winapi-util.workspace = true
+notify-rust.workspace = true
+
+[dev-dependencies]
+cleanroom-testkit.workspace = true
+zip.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

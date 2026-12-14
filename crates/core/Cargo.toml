@@ -1,0 +1,63 @@
+[package]
+name = "cleanroom-core"
+description = "Cleanroom engine: import, duplicate detection, catalogue and library maintenance, with no user interface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Native HEIC/AVIF decoding through libheif (otherwise ffmpeg, when installed).
+heif = ["dep:libheif-rs"]
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+sha1.workspace = true
+blake2.workspace = true
+hex.workspace = true
+image.workspace = true
+jpeg-decoder.workspace = true
+kamadak-exif.workspace = true
+little_exif.workspace = true
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+trash.workspace = true
+regex.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+fs4.workspace = true
+glob.workspace = true
+log.workspace = true
+tempfile.workspace = true
+libheif-rs = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Storage_FileSystem"] }
+winapi-util.workspace = true
+
+[dev-dependencies]
+cleanroom-testkit.workspace = true
+anyhow.workspace = true
+rusqlite.workspace = true
+image.workspace = true
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+fs4.workspace = true
+tempfile.workspace = true
+fastrand.workspace = true

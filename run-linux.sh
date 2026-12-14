@@ -36,7 +36,7 @@ needs_build() {
     local built="$app_dir/target/release/cleanroom"
     [ -f "$app_dir/Cargo.toml" ] || return 1
     [ -x "$built" ] || return 0
-    [ -n "$(find "$app_dir/src" "$app_dir/Cargo.toml" -newer "$built" -print -quit 2>/dev/null)" ]
+    [ -n "$(find "$app_dir/crates" "$app_dir/Cargo.toml" -newer "$built" -print -quit 2>/dev/null)" ]
 }
 
 build() {
