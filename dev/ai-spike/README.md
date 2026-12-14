@@ -68,8 +68,9 @@ export were measured with ONNX Runtime on 4 cores, against CLIP ViT-B/32 (Englis
 - **SigLIP 2** base, patch 16, 224 px (`onnx-community/siglip2-base-patch16-224-ONNX`, Apache 2.0), Gemma
   tokenizer, captions lower-cased and padded to 64 tokens (`siglip2`).
 
-The cross-language test takes 20 everyday photo searches ("un chat sur un canapé", "un ticket de caisse", "des
-enfants qui jouent"...) and checks that each French query lands next to its own English twin among the 20.
+The cross-language test takes 20 everyday photo searches written in French and in English (a cat on a sofa, a shop
+receipt, children playing...) and checks that each French query lands next to its own English twin among the 20.
+The French phrasings live in `src/main.rs` as test data.
 
 | Model | Images/s, 4 cores | Caption | French → English | Downloads |
 |---|---:|---:|---:|---:|
@@ -77,7 +78,7 @@ enfants qui jouent"...) and checks that each French query lands next to its own 
 | Multilingual CLIP | 52.0 | 9 ms | 20/20 | 891 MB (int8 text encoder: 487 MB) |
 | SigLIP 2 base | 7.8 | 34 ms | 20/20 | 1,535 MB |
 
-English CLIP sends "un ticket de caisse" and "des enfants qui jouent" to "a pizza". Both multilingual models get
+English CLIP sends the French "shop receipt" and "children playing" to "a pizza". Both multilingual models get
 every query right; multilingual CLIP indexes as fast as CLIP (same image encoder) and answers a search in 9 ms,
 while SigLIP 2 is 6.7 times slower to index (about 27 minutes for 12,854 photos on 4 cores) and three times larger,
 in exchange for a stronger model on real photos according to its published benchmarks.
