@@ -1,0 +1,253 @@
+# Cleanroom roadmap
+
+This is the plan for the next major version of Cleanroom. Work happens on the `next` branch; `main` stays the
+current stable release (3.0).
+
+Four goals, in the order they are built:
+
+1. **Client/server**: run Cleanroom as a server with precise authentication, connect clients to the remote of your
+   choice, manage everything from a web dashboard, and store the catalogue in SQLite or PostgreSQL.
+2. **Albums**: sorting, covers, smart albums and automatic event albums.
+3. **Local AI search and filters**: find photos by describing them ("dog on a beach at sunset") and filter by
+   content, with a model that runs on your own machine.
+4. **Face recognition**: group the people in your photos, name them, and browse by person.
+
+The same principle as today applies to all of them: **nothing leaves your computer**. AI models run locally, are
+downloaded only when you turn a feature on, and all derived data (embeddings, faces, people) lives in the library
+catalogue, where you can delete it.
+
+The server comes first because every later feature needs a user interface. Building albums, search and faces
+directly on top of an API means building each of them once, not once for the desktop app and again for the website.
+
+---
+
+## Where we start
+
+- `src/core` (sorting, catalogue, media, imaging, migrations) has no dependency on the user interface. It is already
+  used by two front-ends: the egui desktop app (`src/ui`) and the command line (`src/cli.rs`).
+- The catalogue is SQLite (`.cleanroom/catalogue.sqlite`) and already holds `media`, `albums`, `album_items`, tags,
+  captions, ratings and favourites.
+- Long tasks run in background threads with progress callbacks, cancel and pause (`TaskRunner`, `SorterOptions`).
+- Library upgrades are automatic and tested (`src/core/migrate.rs`), which is the model for the schema changes below.
+
+---
+
+## Phase 0: foundations
+
+Groundwork that every later phase relies on.
+
+- **Cargo workspace.** Split the crate into `cleanroom-core` (engine, no UI), `cleanroom-server`, `cleanroom-cli`
+  and `cleanroom-desktop`. The core stays a plain library that the other three call.
+- **Versioned schema migrations.** Replace the scattered `CREATE TABLE IF NOT EXISTS` calls with numbered migrations
+  (`schema_version` in `settings`), each one tested on a library created by the previous version.
+- **Job queue.** One background job system in the core, with priorities, throttling (CPU threads and disk MB/s),
+  persistence, so that indexing survives a restart, and progress events. Imports, verification, thumbnails, AI
+  indexing and face detection all become jobs.
+- **Storage layer.** Every catalogue access goes through repository traits instead of raw SQLite calls, so that a
+  PostgreSQL backend can be added in phase 1 without touching the engine.
+- **Event stream.** The core publishes events (job progress, library changed, device detected) that any front-end can
+  subscribe to. Today these go straight to the egui window.
+
+Done when: the desktop app and the CLI run unchanged on top of the workspace, and all existing tests pass.
+
+---
+
+## Phase 1: client/server and web interface
+
+Cleanroom runs as a **server** (`cleanroomd`) that owns the library. Clients talk to it over HTTP.
+
+### Server
+
+- A long-running daemon: the system-tray process becomes the server, or it runs headless (`cleanroomd`), for
+  example on a NAS or a home server.
+- **REST API** (JSON) for everything the app does today: libraries, media and thumbnails, search and filters,
+  albums, tags, imports, duplicate review, storage, tools and jobs. Documented with an OpenAPI description.
+- **Live updates** over Server-Sent Events or WebSocket: job progress, "library changed", "device detected".
+- **Media streaming**: thumbnails, full-size images with HTTP range requests, video, and HEIC converted on the fly.
+- **Uploads** from the browser go to the library inbox and are imported like any other source. This lets a phone add
+  photos through the website.
+
+### Authentication and access control
+
+- **Local-only by default**: listens on `127.0.0.1`. Network access is an explicit setting, and requires TLS
+  (built in with a provided certificate, or behind a reverse proxy, documented for Caddy and nginx).
+- **Accounts**: the first run creates the owner account. Passwords are hashed with Argon2id. Optional TOTP
+  two-factor authentication with recovery codes.
+- **Per-device credentials**: every client (desktop app, CLI, browser, phone) gets its own token, named after the
+  device, with an expiry date and a last-used time. The owner sees all sessions and devices in the dashboard and
+  revokes any of them in one click.
+- **Scoped tokens**: a token carries explicit permissions (read, upload, organise, delete, admin) and optionally a
+  restriction to some libraries or albums. A token for an upload-only phone cannot delete anything.
+- **Roles**: owner, admin, member, read-only guest, mapped onto those scopes. Shared links to a single album,
+  read-only, with an expiry date and an optional password.
+- **Hardening**: rate-limited login, lockout after repeated failures, audit log of sign-ins and destructive actions,
+  CSRF protection for the web interface. Later, optional single sign-on through OpenID Connect (for example
+  Authelia or Authentik on a home server).
+- Destructive actions (delete, clear duplicates, clean sources) keep their confirmations and SHA-256 safety checks
+  server-side, whatever the client is.
+
+### Choosing the remote
+
+Clients connect to a server they choose, the way `git` works with remotes.
+
+- A client keeps a list of **named remotes**: `local` (the server on this computer, created automatically) and any
+  number of others, for example `home` (`https://photos.example.net`) or `nas` (`https://192.168.1.20:8740`).
+- **Desktop app**: a remote picker in the window and the tray menu, with the active remote always visible. Signing in
+  to a new remote shows its TLS certificate fingerprint on first connection (trust on first use) and stores the device
+  token in the system keyring, never in plain text.
+- **CLI**: `cleanroom remote add|list|remove|use <name> <url>`, `cleanroom login <remote>`, and a `--remote <name>`
+  option on every command, so scripts can target a specific server.
+- Libraries stay where the server runs. A client only sees the libraries its token allows.
+
+### Database: SQLite or PostgreSQL
+
+The server works with either database.
+
+- **SQLite** stays the default: zero setup, one file in the library, perfect for a single computer.
+- **PostgreSQL** for a real server: several clients writing at once, larger libraries, proper backups and
+  replication, and a database that lives outside the photo disk.
+- **How**: the core gets a storage layer (repository traits) instead of calling SQLite directly. Queries are written
+  once with `sqlx`, which supports both databases; migrations exist for each, and the whole test suite runs against
+  both in CI (PostgreSQL in a container).
+- **Moving between them**: `cleanroom db migrate --from sqlite --to postgres` copies a library catalogue to
+  PostgreSQL and back, verifying the row counts and every file path afterwards. The photo files themselves never move.
+- With PostgreSQL, AI embeddings can use the `pgvector` extension for similarity search (phase 3).
+
+### Web dashboard
+
+- A responsive single-page app served by the server itself, with no separate install. It covers the gallery,
+  viewer, search, albums, import with live progress, duplicate review, storage and tools.
+- A **dashboard** home page: library size and growth, recent imports, running and queued jobs with live progress,
+  duplicates waiting for review, disk space, last backup and integrity check, connected devices and active sessions.
+- An **admin** area for the owner: users and roles, devices and tokens, remotes, database (SQLite or PostgreSQL),
+  AI models, logs and audit log.
+- Installable as a PWA on phones, with an upload screen.
+- Light and dark themes using the Cleanroom palette (`docs/BRANDING.md`).
+
+### Desktop app
+
+- **Decision needed** (see below): either the egui app becomes a client of the local server, or the desktop app
+  becomes a small shell (tray, device detection, server) that opens the web interface in a native window.
+
+Done when: a library can be fully browsed and managed from a browser on another device, the desktop app and the CLI
+connect to a remote chosen by name with a scoped device token, and the full test suite passes on SQLite and
+PostgreSQL.
+
+---
+
+## Phase 2: albums
+
+What exists today: albums with a name and a set of photos.
+
+- **Sorting albums**: by name, date of the newest or oldest photo, number of items, or a manual order (drag and drop).
+- **Sorting inside an album**: by date (oldest or newest first), by name, or a manual order saved per album.
+- **Album covers**: chosen by hand or automatic (best-rated or sharpest photo).
+- **Smart albums**: saved searches that update by themselves, for example "rating ≥ 4 and camera = X and 2024",
+  "tag = holidays", "videos longer than 1 minute". Later, "people = Alice" and "contains: beach".
+- **Automatic event albums**: suggested, never forced. Photos are grouped by time gaps and location (trips,
+  birthdays, weekends) and offered as albums to accept, rename or ignore.
+- **Nested albums or folders** to organise many albums.
+- **Export and share**: export an album (folder or ZIP, resized option); with the server, a read-only share link.
+
+Catalogue changes: `albums` gains `sort_mode`, `position`, `cover_path`, `kind` (manual, smart or event), `rules`
+(JSON for smart albums) and `parent_id`; `album_items` gains `position`.
+
+---
+
+## Phase 3: local AI search and filters
+
+Find and filter photos by what they show, with a model running on your machine.
+
+- **Natural-language search**: type "red car", "snow in the mountains" or "birthday cake". Results come from image
+  and text embeddings (CLIP-family model), ranked by similarity.
+- **Similar photos**: "more like this" from any photo.
+- **Content filters**: zero-shot labels shown as filters: people, pets, food, landscapes, documents and receipts,
+  screenshots, memes, nature, city, night, and so on. The list can be edited, and any label can become a smart album.
+- **Quality filters**: blurry, dark, near-identical bursts. Sharpness is already computed today; it gets a proper
+  filter.
+- **Optional automatic tags**, suggested and never applied without confirmation.
+
+### How
+
+- **Runtime**: ONNX models through ONNX Runtime (`ort` crate), CPU by default, GPU when available (CUDA, DirectML,
+  ROCm). The alternative to evaluate is a pure-Rust runtime (`candle` or `tract`), which avoids shipping a native
+  library.
+- **Model**: a CLIP or SigLIP image and text model with a permissive licence. A multilingual text encoder is worth
+  testing so that search works in any language. Each model's licence is checked before it is offered, and shown in
+  the app.
+- **Model manager**: models are downloaded on demand into the user data folder (`~/.local/share/cleanroom/models`),
+  checked by SHA-256, and can be removed. No model ships in the binary, and nothing is downloaded unless you enable
+  the feature.
+- **Index**: one embedding per photo (and one per sampled video frame) stored in the catalogue. Up to a few hundred
+  thousand photos, an in-memory cosine search is expected to answer in well under a second; a vector index (for
+  example `sqlite-vec`) can come later if needed.
+- **Background indexing** as a low-priority job: throttled, pausable, resumable, and run only when the machine is
+  idle if you choose so.
+
+Catalogue changes: `embeddings(sha, model, vector BLOB, created)`, `labels(sha, label, score, model)` and
+`models(name, version, sha256, licence, enabled)`.
+
+---
+
+## Phase 4: face recognition
+
+Group the people in your library, name them, and use them everywhere: filters, smart albums, search.
+
+- **Detection**: find faces in every photo, with bounding box, landmarks and quality score. Tiny, blurred or
+  profile faces are ignored for recognition.
+- **Recognition**: one embedding per face, then clustering into people. Clustering is incremental, so new imports
+  join existing people without recomputing everything.
+- **People view**: unnamed clusters to name, merge, split, or mark as "not a person" or "ignore". Then a page per
+  person, and "people = …" in search and smart albums.
+- **Corrections are learnt**: confirmed and rejected faces steer future assignments.
+- **Privacy**: off by default. When enabled, everything stays in the catalogue. One switch deletes all face data,
+  and it is never exported unless you ask.
+
+### How
+
+- Same runtime and model manager as phase 3.
+- **Models**: a light face detector and a face-embedding model, both with licences that allow redistribution and
+  commercial use. Several popular face models are restricted to non-commercial research and are excluded.
+  Candidates come from the OpenCV model zoo; their licences are checked before adoption.
+- **Clustering**: density-based or graph-based (for example Chinese Whispers) on cosine distance, with a tunable
+  threshold.
+
+Catalogue changes: `faces(id, sha, box, landmarks, quality, embedding BLOB, person_id, state)` and
+`people(id, name, cover_face_id, hidden)`.
+
+---
+
+## Decisions needed
+
+| Question | Options | Leaning |
+|---|---|---|
+| Desktop UI once the server exists | Keep egui as a server client, or a native shell around the web UI | Web UI everywhere, so features are built once |
+| Web front-end stack | Plain TypeScript + a small library, Svelte, or Leptos (Rust/WASM) | Decide in a spike: bundle size, build simplicity, contributor friendliness |
+| AI runtime | ONNX Runtime (`ort`, fast and GPU-ready) or pure Rust (`candle`/`tract`, no native library) | Spike both on a 10,000-photo library |
+| Multi-user | One owner only, or several accounts sharing a library | Owner plus scoped device tokens first; roles next |
+| Database access | `sqlx` for both databases, or `rusqlite` kept for SQLite plus a separate PostgreSQL layer | `sqlx`, one query set, tested on both |
+| Server framework | `axum` or `actix-web` | `axum` (tokio, tower middleware for auth and rate limits) |
+
+---
+
+## Spikes before committing
+
+Short experiments, each ending with a written result in this file:
+
+1. **Server skeleton**: axum + SSE serving thumbnails and a paged media list from an existing library; measure
+   gallery scroll performance in a browser on a 20,000-photo library.
+2. **AI search**: index 10,000 photos with a CLIP-family model on CPU; measure time per photo, memory and search
+   quality on 20 typed queries.
+3. **PostgreSQL**: port the catalogue queries to `sqlx`, run the current test suite against PostgreSQL, and copy a real
+   library catalogue (about 70,000 import records) from SQLite and back; measure query speed for the gallery and
+   import paths.
+4. **Faces**: detection + embedding + clustering on a family library; measure the precision of the clusters and the
+   time per photo.
+
+---
+
+## Non-goals
+
+- Cloud sync or a hosted service. Remote access means your own server.
+- Uploading photos or metadata to any third-party AI service.
+- Editing photos beyond lossless rotation and metadata fixes.

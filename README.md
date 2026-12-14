@@ -240,6 +240,11 @@ automatically.
 This runs `cargo clippy --all-targets -- -D warnings` and `cargo test`. The engine (`src/core`) does not depend on
 the interface (`src/ui`, built with egui); the command line lives in `src/cli.rs`.
 
+## Roadmap
+
+The next major version brings a client/server mode with a web dashboard, albums sorting and smart albums, local AI
+search and face recognition. See [ROADMAP.md](ROADMAP.md); work happens on the `next` branch.
+
 ## Contributing
 
 Bug reports and pull requests are welcome. Please open an issue first for larger changes, keep pull requests
