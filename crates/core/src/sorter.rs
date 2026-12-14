@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 use super::exifedit::{self, ExifEdit};
 use super::migrate;
+use super::schema;
 use super::media::{
     self, aspect_close, capture_date, date_stem, datetime_value, filename_date, folder_month, hamming, iter_media,
     match_label, media_info, pixel_digest, sha256, sorted_casefold, usable_taken, video_match, visual_difference,
@@ -528,101 +529,8 @@ impl PhotoSorter {
         Ok(sorter)
     }
 
-    fn columns(&self, table: &str) -> Result<HashSet<String>> {
-        let mut statement = self.db.prepare(&format!("PRAGMA table_info({table})"))?;
-        let names = statement.query_map([], |row| row.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?;
-        Ok(names)
-    }
-
     fn schema(&mut self) -> Result<()> {
-        self.db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS known (
-                sha TEXT PRIMARY KEY, size INTEGER NOT NULL,
-                canonical TEXT NOT NULL, capture_date TEXT, date_source TEXT
-            );
-            CREATE TABLE IF NOT EXISTS imports (
-                id INTEGER PRIMARY KEY, source TEXT NOT NULL,
-                size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
-                sha TEXT NOT NULL, destination TEXT NOT NULL,
-                status TEXT NOT NULL, imported_at TEXT,
-                UNIQUE(source, size, mtime_ns)
-            );
-            CREATE TABLE IF NOT EXISTS archives (
-                source TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER,
-                sha TEXT, extraction TEXT
-            );
-            CREATE TABLE IF NOT EXISTS fingerprints (
-                sha TEXT PRIMARY KEY, algo INTEGER NOT NULL, kind TEXT,
-                width INTEGER, height INTEGER, phash INTEGER, dhash INTEGER,
-                detail REAL, taken TEXT, subsec TEXT, camera TEXT,
-                duration REAL, pixel TEXT
-            );",
-        )?;
-        if !self.columns("known")?.contains("master") {
-            // master = 1: this content is the reference copy filed in dedup.
-            self.db.execute("ALTER TABLE known ADD COLUMN master INTEGER NOT NULL DEFAULT 1", [])?;
-        }
-        if !self.columns("imports")?.contains("reason") {
-            self.db.execute("ALTER TABLE imports ADD COLUMN reason TEXT", [])?;
-        }
-        let pairs = self.columns("pairs")?;
-        for name in ["from_keep", "from_other", "batch"] {
-            if !pairs.is_empty() && !pairs.contains(name) {
-                self.db.execute(&format!("ALTER TABLE pairs ADD COLUMN {name} TEXT"), [])?;
-            }
-        }
-        self.db.execute("CREATE INDEX IF NOT EXISTS known_canonical ON known(canonical)", [])?;
-        self.db.execute("CREATE INDEX IF NOT EXISTS imports_destination ON imports(destination)", [])?;
-        let media = self.columns("media")?;
-        if !media.is_empty() {
-            for (name, kind) in [("sharpness", "REAL"), ("screenshot", "INTEGER"), ("added", "TEXT"),
-                                 ("rating", "INTEGER"), ("tags", "TEXT"), ("caption", "TEXT")] {
-                if !media.contains(name) {
-                    self.db.execute(&format!("ALTER TABLE media ADD COLUMN {name} {kind}"), [])?;
-                }
-            }
-        }
-        let archives = self.columns("archives")?;
-        // incomplete: some files could not be extracted; declined: password refused or not given for this
-        // version of the archive (we no longer ask for it); imported: every media file is verified in the
-        // library, the extraction is deleted.
-        for name in ["incomplete", "declined", "imported"] {
-            if !archives.contains(name) {
-                self.db.execute(&format!("ALTER TABLE archives ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0"), [])?;
-            }
-        }
-        self.db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
-            CREATE TABLE IF NOT EXISTS zip_passwords (password TEXT PRIMARY KEY, added TEXT);
-            CREATE TABLE IF NOT EXISTS rejected (sha TEXT PRIMARY KEY, name TEXT, added TEXT);
-            CREATE TABLE IF NOT EXISTS import_runs (
-                id INTEGER PRIMARY KEY, started TEXT, finished TEXT, source TEXT,
-                unique_count INTEGER, duplicates INTEGER, rejected INTEGER, bytes INTEGER,
-                saved_bytes INTEGER, errors INTEGER
-            );
-            CREATE TABLE IF NOT EXISTS media (
-                path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, kind TEXT,
-                date TEXT, taken TEXT, camera TEXT, lat REAL, lon REAL,
-                width INTEGER, height INTEGER, favorite INTEGER NOT NULL DEFAULT 0,
-                sharpness REAL, screenshot INTEGER, added TEXT, rating INTEGER, tags TEXT, caption TEXT
-            );
-            CREATE INDEX IF NOT EXISTS media_date ON media(date);
-            CREATE TABLE IF NOT EXISTS albums (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
-            CREATE TABLE IF NOT EXISTS album_items (
-                album_id INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(album_id, path)
-            );
-            CREATE TABLE IF NOT EXISTS pairs (
-                id INTEGER PRIMARY KEY, keep_sha TEXT NOT NULL, keep_path TEXT NOT NULL,
-                other_sha TEXT NOT NULL, other_path TEXT NOT NULL, reason TEXT NOT NULL,
-                status TEXT NOT NULL, created TEXT, from_keep TEXT, from_other TEXT, batch TEXT,
-                UNIQUE(keep_sha, other_sha)
-            );
-            CREATE TABLE IF NOT EXISTS exclusions (
-                sha_a TEXT NOT NULL, sha_b TEXT NOT NULL, PRIMARY KEY(sha_a, sha_b)
-            );
-            CREATE TABLE IF NOT EXISTS verifications (path TEXT PRIMARY KEY, verified_at TEXT NOT NULL);",
-        )?;
-        Ok(())
+        schema::upgrade(&self.db)
     }
 
     // ------------------------------------------------------------------ helpers

@@ -37,7 +37,7 @@ serde.workspace = true
 serde_json.workspace = true
 fs4.workspace = true
 glob.workspace = true
-log.workspace = true
+log = { workspace = true, features = ["std"] }
 tempfile.workspace = true
 libheif-rs = { workspace = true, optional = true }
 
