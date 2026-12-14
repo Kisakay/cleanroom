@@ -251,6 +251,7 @@ The code is a Cargo workspace:
 | `cleanroom-server` | `crates/server` | `cleanroomd`, the HTTP API (`axum`). |
 | `cleanroom-auth` | `crates/auth` | Argon2id passwords, TOTP, hybrid Ed25519 + SLH-DSA device keys, session tokens. |
 | `cleanroom-client` | `crates/client` | Named remotes, certificate pinning, device keys in the system keyring, API calls. |
+| `cleanroom-web` | `crates/web` | Web dashboard (Leptos, WebAssembly), built separately with `dev/build-web.sh`. |
 | `cleanroom-testkit` | `crates/testkit` | Fixtures shared by the integration tests (not published). |
 
 `./dev/check.sh` also runs the store tests against a throwaway PostgreSQL server when PostgreSQL is installed
@@ -293,6 +294,20 @@ authentication is on) and send `Authorization: Bearer <token>`. Devices enroll a
 (FIPS 205) key and sign in by signing a one-time challenge. Sessions carry scopes (`read`, `upload`, `organise`,
 `delete`, `admin`) checked on every route; failed sign-ins lock an account for 15 minutes, and sign-ins, device
 changes and two-factor changes are written to an audit log.
+
+### Web dashboard
+
+The dashboard is a Rust application compiled to WebAssembly (Leptos), served by the server itself:
+
+```sh
+rustup target add wasm32-unknown-unknown
+./dev/build-web.sh                                     # builds crates/web/dist with trunk
+cargo run -p cleanroom-server -- --library /path/to/library --web crates/web/dist
+```
+
+Open the server address in a browser and sign in: library counters, live job progress, a job launcher and the
+gallery. The browser session is an HttpOnly cookie that page scripts cannot read; the dashboard is served with a
+strict Content-Security-Policy.
 
 ### Connecting from another computer
 

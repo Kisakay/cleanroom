@@ -47,7 +47,11 @@ with TLS, security headers, and a one-time setup code for the owner account. The
 `setup`, `login`, `logout` and `server status|jobs|import|verify`, with certificate pinning and device keys in the
 system keyring. Roles are done as well: administrators create admin (owner only), member and guest accounts,
 disable and re-enable them (sessions end at once), and everyone can change their password (other sessions end).
-Remaining: share links (with the albums of phase 2), the remote picker in the desktop app, then the web dashboard.
+The web dashboard has started too: Leptos (chosen over Dioxus, whose current release is an alpha, and over egui on
+WebAssembly, whose canvas rendering is poor for accessibility), served by `cleanroomd --web`, with sign-in
+(password and TOTP), library counters, live job progress over SSE, a job launcher and the gallery; checked in
+headless Chromium. Remaining: share links (with the albums of phase 2), the remote picker in the desktop app, and
+the rest of the dashboard (duplicate review, storage, tools, accounts and devices, audit log).
 
 - **Cargo workspace.** Split the crate into `cleanroom-core` (engine, no UI), `cleanroom-server`, `cleanroom-cli`
   and `cleanroom-desktop`. The core stays a plain library that the other three call.
@@ -252,7 +256,7 @@ Decided:
 | Topic | Decision |
 |---|---|
 | Desktop app | Stays a native Rust app on egui, client of the server, with tray, devices and the local server. GPUI was considered and rejected: no gain that matters for a gallery, a full rewrite, a less stable API and younger Windows support |
-| Web front-end | Rust compiled to WebAssembly, types shared with the server through `cleanroom-api` |
+| Web front-end | Rust compiled to WebAssembly with Leptos 0.8 (real DOM, accessible, about 350 KB of WebAssembly), types shared with the server through `cleanroom-api` |
 | Passwords | Argon2id |
 | Device and server authentication | Hybrid Ed25519 + SLH-DSA-SHA2-128s (FIPS 205) challenge-response, short-lived session tokens. Both signatures must verify: the `slh-dsa` crate has not been independently audited, so Ed25519 keeps sign-in secure meanwhile |
 | SLH-DSA parameter set | `128s`. Measured (release build, desktop CPU): 134 ms to sign a sign-in on the device, 0.2 ms to verify on the server, 7.9 KB per signature, 18 ms to create a key. Signing happens once an hour per device, so the slower but smaller `s` set is the better trade-off |
@@ -265,7 +269,6 @@ Still open:
 
 | Question | Options | Leaning |
 |---|---|---|
-| Rust web framework | Leptos, Dioxus, or egui itself compiled to WebAssembly (one UI shared with the desktop app, but canvas-rendered: weaker accessibility, no native text selection, larger bundle) | Spike: bundle size, gallery scroll speed, accessibility, server-side rendering, code shared with the desktop |
 | Multi-user | One owner only, or several accounts sharing a library | Owner plus scoped device tokens first; roles next |
 
 ---

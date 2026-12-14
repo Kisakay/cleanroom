@@ -2,6 +2,8 @@
 resolver = "2"
 members = ["crates/core", "crates/cli", "crates/app", "crates/testkit", "crates/api", "crates/store", "crates/server", "crates/auth", "crates/client"]
 default-members = ["crates/app"]
+# The web dashboard targets WebAssembly and is built on its own (dev/build-web.sh).
+exclude = ["crates/web"]
 
 [workspace.package]
 version = "3.0.0"

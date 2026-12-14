@@ -1,1 +1,3 @@
 /target/
+/crates/web/dist/
+/crates/web/target/
