@@ -338,7 +338,9 @@ password or session token is written to disk.
 The desktop app does the same from its **Servers** page: add a server (its certificate fingerprint is shown to
 compare), choose the one in use, sign in once with the password (two-factor code when enabled), then see its
 library and recent jobs, start an import of a folder on the server, an integrity check or a near-duplicate scan,
-and open its web dashboard. It shares the server list and keys with the command line.
+and open its web dashboard. It shares the server list and keys with the command line. Its **Remote** page then
+browses that server's library from the desktop: the timeline, AI search in any language, content filters, albums
+and people, and a viewer that marks favourites and ratings.
 
 HTTPS is TLS 1.3 only, with the hybrid post-quantum key exchange X25519MLKEM768 (ML-KEM, FIPS 203) preferred and
 X25519 as the fallback; responses carry HSTS, `nosniff`, `no-referrer` and `DENY` framing headers. Plain HTTP is

@@ -54,8 +54,9 @@ near-duplicate scan), the gallery, albums and share links, near-duplicate review
 breakdown (by kind, year and camera), and an administration page (accounts, devices, audit log); checked in
 headless Chromium. The desktop app has a Servers page (add and trust a server, choose the active one, sign in and
 enrol the computer, see its library and jobs, start jobs, open the dashboard), sharing `remotes.json` and the keys
-with the CLI and tested through its accessibility tree with egui_kittest. Remaining: the active remote in the
-tray menu.
+with the CLI and tested through its accessibility tree with egui_kittest, and a Remote page that browses the server's
+library (timeline, AI search, content filters, albums, people, viewer with favourites and ratings). Remaining: the
+active remote in the tray menu, and organising (albums, people) from the Remote page.
 
 - **Cargo workspace.** Split the crate into `cleanroom-core` (engine, no UI), `cleanroom-server`, `cleanroom-cli`
   and `cleanroom-desktop`. The core stays a plain library that the other three call.

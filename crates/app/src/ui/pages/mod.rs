@@ -6,12 +6,14 @@ use super::common::Shared;
 
 mod background;
 mod importer;
+mod remote;
 mod review;
 mod servers;
 mod storage;
 mod tools;
 
 pub use importer::{Cleanup, Importer};
+pub use remote::RemotePage;
 pub use review::ReviewPage;
 pub use servers::ServersPage;
 pub use storage::StoragePage;

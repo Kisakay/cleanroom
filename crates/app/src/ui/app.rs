@@ -10,7 +10,7 @@ use eframe::egui::{self, RichText};
 
 use super::common::{self, theme, AppRequest, Answer, Config, Shared};
 use super::gallery::Gallery;
-use super::pages::{Cleanup, Importer, Page, ReviewPage, ServersPage, StoragePage, ToolsPage};
+use super::pages::{Cleanup, Importer, Page, RemotePage, ReviewPage, ServersPage, StoragePage, ToolsPage};
 use super::tray::{self, InstanceServer, Tray, TrayEvent};
 use cleanroom_core::catalog::{find_dcim, mount_candidates};
 use cleanroom_core::util::{self, Flag};
@@ -24,7 +24,7 @@ struct DeviceScan {
     mounts: Vec<PathBuf>,
     scanned: Vec<(PathBuf, Vec<PathBuf>)>,
 }
-const PAGES: [&str; 6] = ["🖼  Gallery", "➕  Import", "🗐  Deduplicate", "💾  Storage", "⚙  Tools", "🌐  Servers"];
+const PAGES: [&str; 7] = ["🖼  Gallery", "➕  Import", "🗐  Deduplicate", "💾  Storage", "⚙  Tools", "🌐  Servers", "☁  Remote"];
 
 pub struct Cleanroom {
     shared: Shared,
@@ -35,6 +35,7 @@ pub struct Cleanroom {
     storage: StoragePage,
     tools: ToolsPage,
     servers: ServersPage,
+    remote: RemotePage,
     tray: Tray,
     instance: Option<InstanceServer>,
     visible: bool,
@@ -93,6 +94,7 @@ impl Cleanroom {
             storage: StoragePage::new(),
             tools: ToolsPage::new(),
             servers: ServersPage::new(),
+            remote: RemotePage::new(),
             tray,
             instance,
             visible: true,
@@ -119,8 +121,9 @@ impl Cleanroom {
         app
     }
 
-    fn pages_mut(&mut self) -> [&mut dyn Page; 6] {
-        [&mut self.gallery, &mut self.importer, &mut self.review, &mut self.storage, &mut self.tools, &mut self.servers]
+    fn pages_mut(&mut self) -> [&mut dyn Page; 7] {
+        [&mut self.gallery, &mut self.importer, &mut self.review, &mut self.storage, &mut self.tools, &mut self.servers,
+         &mut self.remote]
     }
 
     fn show_page(&mut self, index: usize) {
@@ -160,7 +163,7 @@ impl Cleanroom {
         self.shared.config.set("library", util::path_string(&path));
         let shared = &mut self.shared;
         for page in [&mut self.importer as &mut dyn Page, &mut self.gallery, &mut self.review, &mut self.storage,
-                     &mut self.tools, &mut self.servers] {
+                     &mut self.tools, &mut self.servers, &mut self.remote] {
             page.set_library(ctx, shared);
         }
     }
@@ -526,7 +529,7 @@ impl eframe::App for Cleanroom {
         {
             let shared = &mut self.shared;
             for page in [&mut self.gallery as &mut dyn Page, &mut self.importer, &mut self.review, &mut self.storage,
-                         &mut self.tools, &mut self.servers] {
+                         &mut self.tools, &mut self.servers, &mut self.remote] {
                 page.tick(ctx, shared);
             }
         }
@@ -550,7 +553,8 @@ impl eframe::App for Cleanroom {
                     2 => self.review.show(ui, shared),
                     3 => self.storage.show(ui, shared),
                     4 => self.tools.show(ui, shared),
-                    _ => self.servers.show(ui, shared),
+                    5 => self.servers.show(ui, shared),
+                    _ => self.remote.show(ui, shared),
                 }
             });
         self.shared.dialogs.show(ctx);

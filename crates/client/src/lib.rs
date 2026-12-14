@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use cleanroom_api::{
-    Challenge, DeviceInfo, Health, Job, JobRequest, LibraryStats, MediaPage, MediaQuery, Scope, SessionToken,
+    Album, Challenge, DeviceInfo, Health, Job, JobRequest, LabelCount, LibraryStats, MediaItem, MediaPage, MediaQuery,
+    Person, Scope, SearchResults, SessionToken,
 };
 use cleanroom_auth::DeviceKey;
 use keystore::KeyStore;
@@ -254,5 +255,77 @@ impl Client {
 
     pub async fn job(&self, session: &SessionToken, id: i64) -> Result<Job> {
         self.call(self.http.get(self.url(&format!("/api/v1/jobs/{id}"))).bearer_auth(&session.token)).await
+    }
+
+    // ------------------------------------------------------------------ browsing the server's library
+
+    async fn bytes(&self, request: reqwest::RequestBuilder) -> Result<Vec<u8>> {
+        let response = request.send().await.with_context(|| format!("cannot reach {}", self.base))?;
+        let status = response.status();
+        if !status.is_success() {
+            let message = response.json::<cleanroom_api::ApiError>().await.map(|e| e.error).unwrap_or_default();
+            bail!("{} ({status})", if message.is_empty() { "Request refused".into() } else { message });
+        }
+        Ok(response.bytes().await?.to_vec())
+    }
+
+    /// A media file's 320 x 240 JPEG thumbnail.
+    pub async fn thumbnail(&self, session: &SessionToken, path: &str) -> Result<Vec<u8>> {
+        self.bytes(self.http.get(self.url("/api/v1/thumbnail")).bearer_auth(&session.token).query(&[("path", path)])).await
+    }
+
+    /// A photo's 1600 px JPEG preview.
+    pub async fn preview(&self, session: &SessionToken, path: &str) -> Result<Vec<u8>> {
+        self.bytes(self.http.get(self.url("/api/v1/media/preview")).bearer_auth(&session.token).query(&[("path", path)])).await
+    }
+
+    pub async fn face_thumbnail(&self, session: &SessionToken, face: i64) -> Result<Vec<u8>> {
+        self.bytes(self.http.get(self.url(&format!("/api/v1/faces/{face}/thumbnail"))).bearer_auth(&session.token)).await
+    }
+
+    pub async fn search(&self, session: &SessionToken, text: &str, limit: usize) -> Result<SearchResults> {
+        let limit = limit.to_string();
+        self.call(self.http.get(self.url("/api/v1/search")).bearer_auth(&session.token)
+            .query(&[("q", text), ("limit", limit.as_str())])).await
+    }
+
+    pub async fn similar(&self, session: &SessionToken, path: &str, limit: usize) -> Result<SearchResults> {
+        let limit = limit.to_string();
+        self.call(self.http.get(self.url("/api/v1/similar")).bearer_auth(&session.token)
+            .query(&[("path", path), ("limit", limit.as_str())])).await
+    }
+
+    pub async fn labels(&self, session: &SessionToken) -> Result<Vec<LabelCount>> {
+        self.call(self.http.get(self.url("/api/v1/labels")).bearer_auth(&session.token)).await
+    }
+
+    pub async fn label(&self, session: &SessionToken, id: &str, limit: usize) -> Result<SearchResults> {
+        self.call(self.http.get(self.url(&format!("/api/v1/labels/{id}"))).bearer_auth(&session.token)
+            .query(&[("limit", limit)])).await
+    }
+
+    pub async fn albums(&self, session: &SessionToken) -> Result<Vec<Album>> {
+        self.call(self.http.get(self.url("/api/v1/albums")).bearer_auth(&session.token)).await
+    }
+
+    pub async fn album_items(&self, session: &SessionToken, id: i64, offset: i64, limit: i64) -> Result<MediaPage> {
+        self.call(self.http.get(self.url(&format!("/api/v1/albums/{id}/items"))).bearer_auth(&session.token)
+            .query(&[("offset", offset), ("limit", limit)])).await
+    }
+
+    pub async fn people(&self, session: &SessionToken) -> Result<Vec<Person>> {
+        self.call(self.http.get(self.url("/api/v1/people")).bearer_auth(&session.token)).await
+    }
+
+    pub async fn person_photos(&self, session: &SessionToken, id: i64, offset: i64, limit: i64) -> Result<MediaPage> {
+        self.call(self.http.get(self.url(&format!("/api/v1/people/{id}/photos"))).bearer_auth(&session.token)
+            .query(&[("offset", offset), ("limit", limit)])).await
+    }
+
+    /// Marks a photo as a favourite and/or rates it (0 to 5).
+    pub async fn update_media(&self, session: &SessionToken, path: &str, favorite: Option<bool>, rating: Option<i64>)
+                              -> Result<MediaItem> {
+        let body = serde_json::json!({"path": path, "favorite": favorite, "rating": rating});
+        self.call(self.http.post(self.url("/api/v1/media/update")).bearer_auth(&session.token).json(&body)).await
     }
 }
