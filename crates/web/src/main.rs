@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use cleanroom_api::{
-    AiStatus, Album, ApiError, AuditEntry, LabelCount, SearchResults, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
+    AiStatus, Album, ApiError, AuditEntry, FaceStatus, LabelCount, Person, SearchResults, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
     SharedAlbum,
 };
 use gloo_net::http::{Request, Response};
@@ -88,6 +88,7 @@ enum Page {
     Dashboard,
     Gallery,
     Albums,
+    People,
     Review,
     Storage,
     Admin,
@@ -185,7 +186,7 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
     view! {
         <header>
             <div class="brand">"clean"<span>"room"</span></div>
-            <nav>{tab(Page::Dashboard, "Dashboard")}{tab(Page::Gallery, "Gallery")}{tab(Page::Albums, "Albums")}{tab(Page::Review, "Review")}{tab(Page::Storage, "Storage")}
+            <nav>{tab(Page::Dashboard, "Dashboard")}{tab(Page::Gallery, "Gallery")}{tab(Page::Albums, "Albums")}{tab(Page::People, "People")}{tab(Page::Review, "Review")}{tab(Page::Storage, "Storage")}
                 {move || me.get().is_some_and(|m| m.scopes.contains(&Scope::Admin)).then(|| tab(Page::Admin, "Admin"))}</nav>
             <span class="muted">{move || me.get().map(|m| m.user.username).unwrap_or_default()}</span>
             <button class="secondary" on:click=sign_out>"Sign out"</button>
@@ -195,6 +196,7 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
                 Page::Dashboard => view! { <Dashboard /> }.into_any(),
                 Page::Gallery => view! { <Gallery /> }.into_any(),
                 Page::Albums => view! { <Albums /> }.into_any(),
+                Page::People => view! { <People /> }.into_any(),
                 Page::Review => view! { <Review /> }.into_any(),
                 Page::Storage => view! { <StoragePage /> }.into_any(),
                 Page::Admin => view! { <Admin /> }.into_any(),
@@ -209,6 +211,7 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
 fn Dashboard() -> impl IntoView {
     let stats = RwSignal::new(None::<LibraryStats>);
     let ai = RwSignal::new(None::<AiStatus>);
+    let faces = RwSignal::new(None::<FaceStatus>);
     let jobs = RwSignal::new(Vec::<Job>::new());
     let progress = RwSignal::new(HashMap::<i64, Progress>::new());
     let live = RwSignal::new(false);
@@ -224,6 +227,9 @@ fn Dashboard() -> impl IntoView {
             }
             if let Ok(status) = get::<AiStatus>("/api/v1/ai").await {
                 ai.set(Some(status));
+            }
+            if let Ok(status) = get::<FaceStatus>("/api/v1/faces").await {
+                faces.set(Some(status));
             }
         });
     };
@@ -315,6 +321,32 @@ fn Dashboard() -> impl IntoView {
                         <p>{format!("{} of {} photos indexed.", status.indexed, status.images)}<br />
                            <span class="muted">{status.label.clone()}</span></p>
                         <button disabled=complete on:click=move |_| start(JobKind::Index)>"Index new photos"</button>
+                    }.into_any()
+                }}
+            </div>
+        })}
+        {move || faces.get().filter(|status| status.available).map(|status| view! {
+            <h2>"Faces"</h2>
+            <div class="card row">
+                {if !status.installed {
+                    view! {
+                        <p>{format!("Recognise the people in your photos with {}, on this server ({}). Faces are \
+                                     biometric data: they never leave the server and an administrator can erase them \
+                                     all at any time.", status.label, human_size(status.size as i64))}<br />
+                           <span class="muted">{status.licence.clone()}</span></p>
+                        <button on:click=move |_| start(JobKind::InstallFaceModels)>"Install the face models"</button>
+                    }.into_any()
+                } else {
+                    let complete = status.scanned >= status.images;
+                    view! {
+                        <p>{format!("{} of {} photos scanned; {} people.", status.scanned, status.images, status.people)}</p>
+                        <button disabled=complete on:click=move |_| start(JobKind::Faces)>"Look for faces"</button>
+                        <button class="secondary" on:click=move |_| spawn_local(async move {
+                            match delete("/api/v1/faces").await {
+                                Ok(()) => reload(),
+                                Err(message) => error.set(Some(message)),
+                            }
+                        })>"Erase all face data"</button>
                     }.into_any()
                 }}
             </div>
@@ -1049,6 +1081,132 @@ fn EventSuggestions(on_accept: impl Fn() + Copy + Send + Sync + 'static) -> impl
                 }).collect_view()}
             </div>
             <h2>"Albums"</h2>
+        </Show>
+    }
+}
+
+// --------------------------------------------------------------------------- people
+
+fn face_url(face: Option<i64>) -> Option<String> {
+    face.map(|id| format!("/api/v1/faces/{id}/thumbnail"))
+}
+
+#[component]
+fn People() -> impl IntoView {
+    let people = RwSignal::new(Vec::<Person>::new());
+    let open = RwSignal::new(None::<Person>);
+    let photos = RwSignal::new(Vec::<MediaItem>::new());
+    let error = RwSignal::new(None::<String>);
+    let load = move || spawn_local(async move {
+        match get::<Vec<Person>>("/api/v1/people").await {
+            Ok(list) => people.set(list),
+            Err(message) => error.set(Some(message)),
+        }
+    });
+    load();
+    let show = move |person: Person| {
+        let id = person.id;
+        open.set(Some(person));
+        photos.set(Vec::new());
+        spawn_local(async move {
+            match get::<MediaPage>(&format!("/api/v1/people/{id}/photos?limit=500")).await {
+                Ok(page) => photos.set(page.items),
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
+    let (name, set_name) = signal(String::new());
+    let change = move |body: serde_json::Value| {
+        let Some(person) = open.get_untracked() else { return };
+        spawn_local(async move {
+            let request = Request::patch(&format!("/api/v1/people/{}", person.id));
+            match send_json(request, &body).await {
+                Ok(()) => {
+                    if body.get("hidden").is_some() {
+                        open.set(None);
+                    } else if let Ok(updated) = get::<Vec<Person>>("/api/v1/people?min=1&hidden=true").await {
+                        open.set(updated.into_iter().find(|p| p.id == person.id));
+                    }
+                    load();
+                }
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
+    let merge_into = move |into: i64| {
+        let Some(person) = open.get_untracked() else { return };
+        spawn_local(async move {
+            match post::<_, Person>(&format!("/api/v1/people/{}/merge", person.id), &serde_json::json!({"into": into})).await {
+                Ok(merged) => {
+                    load();
+                    show(merged);
+                }
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
+    view! {
+        {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+        <Show when=move || open.get().is_none() fallback=move || {
+            let person = open.get().unwrap();
+            let title = person.name.clone().unwrap_or_else(|| "Unnamed person".into());
+            let others: Vec<Person> = people.get().into_iter().filter(|p| p.id != person.id).collect();
+            view! {
+                <p><button class="secondary" on:click=move |_| open.set(None)>"← People"</button></p>
+                <h1>{title} " " <span class="muted">{format!("({} photos)", person.photos)}</span></h1>
+                <div class="card row">
+                    <div>
+                        <label for="person-name">"Name"</label>
+                        <input id="person-name" placeholder=person.name.clone().unwrap_or_default() prop:value=name
+                               on:input=move |ev| set_name.set(event_target_value(&ev)) />
+                    </div>
+                    <button on:click=move |_| change(serde_json::json!({"name": name.get_untracked()}))>"Rename"</button>
+                    <div style="flex:0;min-width:200px">
+                        <label for="merge">"Same person as…"</label>
+                        <select id="merge" on:change=move |ev| {
+                            if let Ok(into) = event_target_value(&ev).parse::<i64>() {
+                                merge_into(into);
+                            }
+                        }>
+                            <option value="">"—"</option>
+                            {others.into_iter().map(|p| view! {
+                                <option value=p.id.to_string()>{p.name.clone().unwrap_or_else(|| format!("Unnamed ({} photos)", p.photos))}</option>
+                            }).collect_view()}
+                        </select>
+                    </div>
+                    <button class="secondary" on:click=move |_| change(serde_json::json!({"hidden": true}))>"Hide"</button>
+                </div>
+                <div class="grid" style="margin-top:1rem">
+                    {move || photos.get().into_iter().map(|item| view! {
+                        <figure>
+                            <img src=thumbnail_url(&item.path) alt="" loading="lazy" />
+                            <figcaption>{item.date.clone().unwrap_or_else(|| "Unknown date".into())}</figcaption>
+                        </figure>
+                    }).collect_view()}
+                </div>
+            }
+        }>
+            <h1>"People"</h1>
+            <p class="muted">"Faces found in your photos, grouped by person. Name them, merge the same person seen \
+                             twice, or hide strangers."</p>
+            <Show when=move || people.get().is_empty()>
+                <p class="card">"Nobody yet. Faces are looked for from the dashboard (Faces), once an administrator has installed the face models; people seen in fewer than three photos are not listed."</p>
+            </Show>
+            <div class="grid">
+                {move || people.get().into_iter().map(|person| {
+                    let chosen = person.clone();
+                    let label = person.name.clone().unwrap_or_else(|| "Unnamed".into());
+                    view! {
+                        <figure style="cursor:pointer" on:click=move |_| { set_name.set(String::new()); show(chosen.clone()); }>
+                            {match face_url(person.cover_face) {
+                                Some(src) => view! { <img src=src alt="" loading="lazy" /> }.into_any(),
+                                None => view! { <div style="aspect-ratio:1;background:var(--line)"></div> }.into_any(),
+                            }}
+                            <figcaption><strong>{label}</strong>" "<span class="muted">{format!("{} photos", person.photos)}</span></figcaption>
+                        </figure>
+                    }
+                }).collect_view()}
+            </div>
         </Show>
     }
 }
