@@ -108,6 +108,23 @@ async fn photos_are_indexed_then_found_by_words_and_by_likeness() {
     let job = finished(&state, serde_json::from_slice::<Job>(&body).unwrap().id).await;
     assert_eq!(serde_json::from_str::<serde_json::Value>(job.report.as_deref().unwrap()).unwrap()["indexed"], 0);
 
+    // An import queues the indexing of its new photos by itself.
+    save_jpeg(&colour([20, 200, 200], 5), &env.source.join("cyan.jpg"), 90, Some(&exif("2024:06:02 10:00:00")));
+    let request = json!({"kind": "import", "source": env.source.display().to_string()});
+    let (_, _, body) = send(&router, "POST", "/api/v1/jobs", t, Some(request)).await;
+    let import = finished(&state, serde_json::from_slice::<Job>(&body).unwrap().id).await;
+    assert_eq!(import.state, JobState::Done, "{:?}", import.error);
+    let mut indexed = 0;
+    for _ in 0..200 {
+        let (_, _, body) = send(&router, "GET", "/api/v1/ai", t, None).await;
+        indexed = serde_json::from_slice::<AiStatus>(&body).unwrap().indexed;
+        if indexed == 5 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(indexed, 5, "the new photo was indexed after its import");
+
     assert_eq!(send(&router, "GET", "/api/v1/search?q=%20", t, None).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(send(&router, "GET", "/api/v1/similar?path=dedup/none.jpg", t, None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(send(&router, "GET", "/api/v1/search?q=red", None, None).await.0, StatusCode::UNAUTHORIZED);

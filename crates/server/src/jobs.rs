@@ -167,6 +167,7 @@ impl Jobs {
             job.started = Some(util::now());
             job.clone()
         };
+        let kind = job.kind;
         if let Err(error) = self.store.update_job(id, JobState::Running, job.started.as_deref(), None, None, None).await {
             log::error!("Job {id}: {error:#}");
         }
@@ -208,6 +209,13 @@ impl Jobs {
         }
         if state == JobState::Done && report.is_some() {
             self.publish(Event::LibraryChanged);
+            // New photos become searchable by themselves once the search model is installed.
+            if kind == JobKind::Import && self.ai.installed() {
+                let request = JobRequest { kind: JobKind::Index, source: None, sensitivity: None, priority: -1 };
+                if let Err(error) = self.submit(request).await {
+                    log::warn!("Could not queue indexing after job {id}: {error}");
+                }
+            }
         }
     }
 

@@ -215,8 +215,8 @@ installs the model from the dashboard (894 MB), an index job embeds photos from 
 (pausable, cancellable, resumable; photos that cannot be read are marked and skipped), and vectors live in the
 catalogue (`embeddings` table, SQLite and PostgreSQL). Search compares the query with every vector in memory.
 Remaining: a relevance cut-off tuned on real photos (results are ranked, not yet trimmed), content filters and
-labels, quality filters, video frames, automatic indexing after imports, GPU execution, and search in the desktop
-app.
+labels, quality filters, video frames, GPU execution, and search in the desktop app. Imports already queue the
+indexing of their new photos (at low priority) once the model is installed.
 
 - **Natural-language search**: type "red car", "snow in the mountains" or "birthday cake". Results come from image
   and text embeddings (CLIP-family model), ranked by similarity.
