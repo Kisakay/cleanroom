@@ -37,8 +37,11 @@ use cleanroom_core::util::{self, Callback, Flag};
 
 pub const COMMANDS: &[&str] = &[
     "import", "clean-source", "clear-duplicates", "find-duplicates", "verify", "reorganize", "backup", "simulate",
-    "dedupe", "undo-dedupe", "storage", "compact", "clean-cache", "date", "merge", "stats", "watch",
+    "dedupe", "undo-dedupe", "storage", "compact", "clean-cache", "date", "merge", "stats", "watch", "remote", "setup",
+    "login", "logout", "server", "help",
 ];
+
+mod remote;
 
 #[derive(Parser)]
 #[command(name = "cleanroom", version, about = "Import and manage a Cleanroom photo library")]
@@ -142,6 +145,51 @@ enum Command {
         /// seconds between two checks
         #[arg(long, default_value_t = 60)]
         interval: u64,
+    },
+    /// servers this computer connects to (add, list, remove, use)
+    Remote {
+        #[command(subcommand)]
+        action: remote::RemoteAction,
+    },
+    /// create the owner account of a new server, with the setup code it printed
+    Setup {
+        #[arg(long)]
+        remote: Option<String>,
+        #[arg(long)]
+        username: String,
+        #[arg(long)]
+        code: String,
+        #[arg(long)]
+        device_name: Option<String>,
+        /// read the password from standard input instead of prompting
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// sign this computer in to a server (a password once, then a device key)
+    Login {
+        #[arg(long)]
+        remote: Option<String>,
+        #[arg(long)]
+        username: String,
+        #[arg(long)]
+        device_name: Option<String>,
+        /// permissions of this computer: read, upload, organise, delete, admin
+        #[arg(long, value_delimiter = ',', default_value = "read,upload,organise")]
+        scopes: Vec<String>,
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// sign this computer out of a server (forgets its device key)
+    Logout {
+        #[arg(long)]
+        remote: Option<String>,
+    },
+    /// work with a server: status, jobs, import, verify
+    Server {
+        #[arg(long, global = true)]
+        remote: Option<String>,
+        #[command(subcommand)]
+        action: remote::ServerAction,
     },
 }
 
@@ -256,6 +304,11 @@ fn command_name(command: &Command) -> &'static str {
         Command::Merge { .. } => "merge",
         Command::Stats { .. } => "stats",
         Command::Watch { .. } => "watch",
+        Command::Remote { .. } => "remote",
+        Command::Setup { .. } => "setup",
+        Command::Login { .. } => "login",
+        Command::Logout { .. } => "logout",
+        Command::Server { .. } => "server",
     }
 }
 
@@ -341,6 +394,15 @@ fn execute(command: Command, cancel: Flag) -> Result<Value> {
         Command::Watch { library, source, interval } => {
             return watch(&library, &source, interval, cancel);
         }
+        Command::Remote { action } => return remote::remote(action),
+        Command::Setup { remote, username, code, device_name, password_stdin } => {
+            return remote::setup(remote, username, code, device_name, password_stdin);
+        }
+        Command::Login { remote, username, device_name, scopes, password_stdin } => {
+            return remote::login(remote, username, device_name, scopes, password_stdin);
+        }
+        Command::Logout { remote } => return remote::logout(remote),
+        Command::Server { remote, action } => return remote::server(remote, action),
     })
 }
 

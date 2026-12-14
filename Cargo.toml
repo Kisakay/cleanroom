@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "crates/app", "crates/testkit", "crates/api", "crates/store", "crates/server", "crates/auth"]
+members = ["crates/core", "crates/cli", "crates/app", "crates/testkit", "crates/api", "crates/store", "crates/server", "crates/auth", "crates/client"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -21,6 +21,8 @@ cleanroom-testkit = { path = "crates/testkit" }
 cleanroom-api = { path = "crates/api" }
 cleanroom-store = { path = "crates/store" }
 cleanroom-auth = { path = "crates/auth" }
+cleanroom-client = { path = "crates/client" }
+cleanroom-server = { path = "crates/server" }
 anyhow = "1"
 thiserror = "2"
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }
@@ -73,6 +75,9 @@ rustls = "0.23"
 axum-server = { version = "0.7", features = ["tls-rustls"] }
 rcgen = "0.14"
 tokio-rustls = "0.26"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json", "http2"] }
+webpki-roots = "1"
+keyring = { version = "3", features = ["async-secret-service", "tokio", "crypto-rust", "windows-native"] }
 
 [profile.release]
 opt-level = 3

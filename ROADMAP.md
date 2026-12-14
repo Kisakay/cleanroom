@@ -43,8 +43,9 @@ the engine operations to async one by one.
 Phase 1 progress on `next`: accounts (Argon2id), opt-in TOTP, hybrid Ed25519 + SLH-DSA device keys with one-time
 challenges, scoped sessions on every route, sign-in lockout and the audit log are done, and so is HTTPS: TLS 1.3 only, with
 X25519MLKEM768 negotiated (checked with OpenSSL 3.5), provided or self-signed certificates, network binding only
-with TLS, security headers, and a one-time setup code for the owner account. Remaining: client remotes
-(`cleanroom remote`, keyring storage, certificate pinning), roles beyond the owner, share links, then the web
+with TLS, security headers, and a one-time setup code for the owner account. The client side is done too: `cleanroom remote add|list|use|remove`,
+`setup`, `login`, `logout` and `server status|jobs|import|verify`, with certificate pinning and device keys in the
+system keyring. Remaining: roles beyond the owner, share links, the remote picker in the desktop app, then the web
 dashboard.
 
 - **Cargo workspace.** Split the crate into `cleanroom-core` (engine, no UI), `cleanroom-server`, `cleanroom-cli`

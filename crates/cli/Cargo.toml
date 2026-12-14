@@ -16,3 +16,6 @@ anyhow.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 rpassword.workspace = true
+cleanroom-api.workspace = true
+cleanroom-client.workspace = true
+tokio.workspace = true

@@ -250,6 +250,7 @@ The code is a Cargo workspace:
 | `cleanroom-store` | `crates/store` | Asynchronous catalogue store on SQLite or PostgreSQL (`sqlx`). |
 | `cleanroom-server` | `crates/server` | `cleanroomd`, the HTTP API (`axum`). |
 | `cleanroom-auth` | `crates/auth` | Argon2id passwords, TOTP, hybrid Ed25519 + SLH-DSA device keys, session tokens. |
+| `cleanroom-client` | `crates/client` | Named remotes, certificate pinning, device keys in the system keyring, API calls. |
 | `cleanroom-testkit` | `crates/testkit` | Fixtures shared by the integration tests (not published). |
 
 `./dev/check.sh` also runs the store tests against a throwaway PostgreSQL server when PostgreSQL is installed
@@ -292,6 +293,23 @@ authentication is on) and send `Authorization: Bearer <token>`. Devices enroll a
 (FIPS 205) key and sign in by signing a one-time challenge. Sessions carry scopes (`read`, `upload`, `organise`,
 `delete`, `admin`) checked on every route; failed sign-ins lock an account for 15 minutes, and sign-ins, device
 changes and two-factor changes are written to an audit log.
+
+### Connecting from another computer
+
+```sh
+cleanroom remote add home https://photos.local:8740   # shows the certificate fingerprint to confirm
+cleanroom setup --username me --code <setup code>     # first time only: creates the owner account
+cleanroom login --username me                          # on any other computer
+cleanroom server status
+cleanroom server import /photos/to-sort                # a folder on the server; sources are kept
+cleanroom server jobs
+```
+
+Remotes work like `git` remotes (`cleanroom remote list|use|remove`, `--remote NAME` on every command) and are
+kept in `~/.config/cleanroom/remotes.json` (`%APPDATA%\Cleanroom` on Windows), with the pinned certificate
+fingerprint of each server: a changed certificate is refused. Signing in enrolls this computer with a hybrid
+Ed25519 + SLH-DSA key kept in the system keyring (or in a private file with `CLEANROOM_KEY_STORE=file`); no
+password or session token is written to disk.
 
 HTTPS is TLS 1.3 only, with the hybrid post-quantum key exchange X25519MLKEM768 (ML-KEM, FIPS 203) preferred and
 X25519 as the fallback; responses carry HSTS, `nosniff`, `no-referrer` and `DENY` framing headers. Plain HTTP is
