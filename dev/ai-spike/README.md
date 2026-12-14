@@ -85,3 +85,20 @@ in exchange for a stronger model on real photos according to its published bench
 
 **Default model: multilingual CLIP.** SigLIP 2 can come later as an optional higher-quality model in the model
 manager.
+
+## On a real library
+
+Multilingual CLIP was then run, read-only, on a real library of 12,851 photos (the vectors were thrown away after
+the measurements). The engine had already flagged 486 of them as screenshots, which served as labels.
+
+- **Input**: from the cached 320×240 thumbnails (letterboxed, so portrait photos and screenshots end up small), a
+  screenshot's 10 nearest photos held 3.4 times more screenshots than chance; from the originals (reduced decode,
+  upright, shortest side 336 px), 7.3 times. The index therefore reads the originals. Decoding dominates: 16.5 minutes
+  for the whole library on 8 threads, once, in the background.
+- **Scores**: they are compressed and do not say "nothing matches": a nonsense query ("a quantum spaceship made of
+  cheese") reached 0.31 while "a cat" reached 0.30. No absolute threshold works, so results are cut relative to each
+  query: photos at least two standard deviations above the query's mean over the library (about 2 to 5 % of it),
+  unless that leaves fewer than 12.
+- **Text against labels**: "a screenshot of a phone" did not single out the flagged screenshots, while image-to-image
+  similarity did; the text side, the flags (a heuristic) or both are imperfect. Label filters will need checking by
+  eye before they are offered.

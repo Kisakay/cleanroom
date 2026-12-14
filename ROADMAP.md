@@ -211,11 +211,11 @@ Find and filter photos by what they show, with a model running on your machine.
 Progress on `next`: search in any language and "more like this" work on the server and the web dashboard. The
 `cleanroom-ai` crate holds the model manager (pinned files, SHA-256 checked, downloaded on demand into
 `~/.local/share/cleanroom/models` or `CLEANROOM_MODELS_DIR`) and the ONNX Runtime embedder; an administrator
-installs the model from the dashboard (894 MB), an index job embeds photos from their cached thumbnails on 4 cores
-(pausable, cancellable, resumable; photos that cannot be read are marked and skipped), and vectors live in the
-catalogue (`embeddings` table, SQLite and PostgreSQL). Search compares the query with every vector in memory.
-Remaining: a relevance cut-off tuned on real photos (results are ranked, not yet trimmed), content filters and
-labels, quality filters, video frames, GPU execution, and search in the desktop app. Imports already queue the
+installs the model from the dashboard (894 MB), an index job embeds photos decoded from the originals (pausable,
+cancellable, resumable; photos that cannot be read are marked and skipped), and vectors live in the catalogue
+(`embeddings` table, SQLite and PostgreSQL). Search compares the query with every vector in memory and keeps the
+photos well above the query's average (measured on a real library: see `dev/ai-spike`). Remaining: content filters
+and labels (to be checked by eye first), quality filters, video frames, GPU execution, and search in the desktop app. Imports already queue the
 indexing of their new photos (at low priority) once the model is installed.
 
 - **Natural-language search**: type "red car", "snow in the mountains" or "birthday cake". Results come from image

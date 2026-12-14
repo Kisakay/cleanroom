@@ -25,6 +25,10 @@ pub const DEFAULT_THREADS: usize = 4;
 /// Photos embedded per model call.
 const BATCH: usize = 16;
 const MAX_RESULTS: usize = 200;
+/// Results keep photos scoring at least this many standard deviations above the query's mean...
+const CUT_SPREADS: f32 = 2.0;
+/// ...unless that would leave fewer than this many.
+const MIN_RESULTS: usize = 12;
 
 type Vectors = Arc<Vec<(String, Vec<f32>)>>;
 
@@ -127,13 +131,29 @@ pub fn install(ai: &Ai, runtime: &tokio::runtime::Handle, callback: Callback, ca
     }
 }
 
-fn thumbnail(library: &Path, path: &str) -> Option<image::RgbImage> {
+/// The picture the model sees: the original, decoded at reduced size, turned upright, shortest side 336 px. Cached
+/// thumbnails are not used: they are letterboxed to 320 × 240, which leaves portrait photos and screenshots small
+/// (on a real library, searching from originals found visually related photos twice as often).
+fn picture(library: &Path, path: &str) -> Option<image::RgbImage> {
+    use cleanroom_core::imaging;
     let source = crate::library_media(library, path)?;
-    let file = cleanroom_core::thumbnails::thumbnail_file(library, &source)?;
-    Some(image::open(file).ok()?.to_rgb8())
+    let orientation = if imaging::decoder_orients(&source) {
+        None
+    } else {
+        imaging::read_exif(&source).and_then(|exif| exif.orientation)
+    };
+    let decoded = imaging::decode(&source, Some((448, 448))).ok()?;
+    let (w, h) = (decoded.width(), decoded.height());
+    let scale = 336.0 / w.min(h).max(1) as f32;
+    let reduced = if scale < 1.0 {
+        decoded.resize((w as f32 * scale) as u32, (h as f32 * scale) as u32, image::imageops::FilterType::Triangle)
+    } else {
+        decoded
+    };
+    Some(imaging::apply_orientation(reduced, orientation).to_rgb8())
 }
 
-/// Embeds every photo that has no vector yet, from its cached thumbnail, in batches; pausable and cancellable.
+/// Embeds every photo that has no vector yet, decoded from the original, in batches; pausable and cancellable.
 pub fn index(library: &Path, store: &Store, ai: &Ai, runtime: &tokio::runtime::Handle, callback: Callback,
              cancel: Flag, pause: Flag) -> Result<String> {
     ai.with_embedder(|_| Ok(()))?;
@@ -147,7 +167,13 @@ pub fn index(library: &Path, store: &Store, ai: &Ai, runtime: &tokio::runtime::H
             break;
         }
         let pictures: Vec<(String, Option<image::RgbImage>)> =
-            batch.into_iter().map(|path| { let picture = thumbnail(library, &path); (path, picture) }).collect();
+            std::thread::scope(|scope| {
+                let decoding: Vec<_> = batch
+                    .into_iter()
+                    .map(|path| scope.spawn(move || { let decoded = picture(library, &path); (path, decoded) }))
+                    .collect();
+                decoding.into_iter().filter_map(|thread| thread.join().ok()).collect()
+            });
         let readable: Vec<image::RgbImage> = pictures.iter().filter_map(|(_, p)| p.clone()).collect();
         let mut vectors = ai.with_embedder(|embedder| embedder.images(&readable))?.into_iter();
         let rows: Vec<(String, Vec<u8>)> = pictures
@@ -189,6 +215,22 @@ fn not_ready(error: anyhow::Error) -> Failure {
     Failure(StatusCode::SERVICE_UNAVAILABLE, format!("{error:#}"))
 }
 
+/// Scores of this model do not tell "nothing matches" from a match (on a real library a nonsense query scored as high
+/// as a real one), so the cut is relative to the query: photos well above its average over the library, unless that
+/// leaves fewer than [`MIN_RESULTS`].
+fn relative_cut<T>(scored: &mut Vec<(f32, T)>) {
+    if scored.is_empty() {
+        return;
+    }
+    let n = scored.len() as f32;
+    let mean = scored.iter().map(|(score, _)| score).sum::<f32>() / n;
+    let spread = (scored.iter().map(|(score, _)| (score - mean).powi(2)).sum::<f32>() / n).sqrt();
+    let floor = mean + CUT_SPREADS * spread;
+    if scored.iter().filter(|(score, _)| *score >= floor).count() >= MIN_RESULTS {
+        scored.retain(|(score, _)| *score >= floor);
+    }
+}
+
 async fn rank(state: &AppState, query: Vec<f32>, limit: usize, skip: Option<&str>) -> Result<SearchResults, Failure> {
     let vectors = state.ai.vectors(&state.store).await?;
     let mut scored: Vec<(f32, &String)> = vectors
@@ -196,6 +238,7 @@ async fn rank(state: &AppState, query: Vec<f32>, limit: usize, skip: Option<&str
         .filter(|(path, _)| Some(path.as_str()) != skip)
         .map(|(path, vector)| (cleanroom_ai::similarity(&query, vector), path))
         .collect();
+    relative_cut(&mut scored);
     let keep = limit.clamp(1, MAX_RESULTS).min(scored.len());
     if keep < scored.len() {
         scored.select_nth_unstable_by(keep, |a, b| b.0.total_cmp(&a.0));
@@ -246,4 +289,23 @@ pub async fn similar(State(state): State<Arc<AppState>>, caller: Caller, Query(q
     };
     let vector = vector.clone();
     Ok(Json(rank(&state, vector, query.limit.unwrap_or(60), Some(&query.path)).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn results_keep_the_clear_matches_but_never_too_few() {
+        // 1,000 ordinary photos around 0.20 and 20 clear matches at 0.30.
+        let mut scored: Vec<(f32, usize)> = (0..1000).map(|i| (0.19 + (i % 3) as f32 * 0.01, i)).collect();
+        scored.extend((0..20).map(|i| (0.30, 1000 + i)));
+        relative_cut(&mut scored);
+        assert_eq!(scored.len(), 20);
+        // With only 5 clear matches, the ranking is kept as it is (the caller trims to its limit).
+        let mut few: Vec<(f32, usize)> = (0..1000).map(|i| (0.19 + (i % 3) as f32 * 0.01, i)).collect();
+        few.extend((0..5).map(|i| (0.30, 1000 + i)));
+        relative_cut(&mut few);
+        assert_eq!(few.len(), 1005);
+    }
 }
