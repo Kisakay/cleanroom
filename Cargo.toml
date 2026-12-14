@@ -52,7 +52,7 @@ rpassword = "7"
 tempfile = "3"
 fastrand = "2"
 open = "5"
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "persistence"] }
+eframe = { version = "0.31", default-features = false, features = ["accesskit", "glow", "default_fonts", "wayland", "x11", "persistence"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 libheif-rs = "2"
 libc = "0.2"

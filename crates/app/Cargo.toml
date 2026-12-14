@@ -26,6 +26,9 @@ heif = ["cleanroom-core/heif"]
 [dependencies]
 cleanroom-core.workspace = true
 cleanroom-cli.workspace = true
+cleanroom-api.workspace = true
+cleanroom-client.workspace = true
+tokio.workspace = true
 anyhow.workspace = true
 image.workspace = true
 chrono.workspace = true
@@ -53,6 +56,8 @@ notify-rust.workspace = true
 
 [dev-dependencies]
 cleanroom-testkit.workspace = true
+cleanroom-server.workspace = true
+egui_kittest = "0.31"
 zip.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

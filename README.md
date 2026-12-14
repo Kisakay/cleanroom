@@ -330,6 +330,11 @@ fingerprint of each server: a changed certificate is refused. Signing in enrolls
 Ed25519 + SLH-DSA key kept in the system keyring (or in a private file with `CLEANROOM_KEY_STORE=file`); no
 password or session token is written to disk.
 
+The desktop app does the same from its **Servers** page: add a server (its certificate fingerprint is shown to
+compare), choose the one in use, sign in once with the password (two-factor code when enabled), then see its
+library and recent jobs, start an import of a folder on the server, an integrity check or a near-duplicate scan,
+and open its web dashboard. It shares the server list and keys with the command line.
+
 HTTPS is TLS 1.3 only, with the hybrid post-quantum key exchange X25519MLKEM768 (ML-KEM, FIPS 203) preferred and
 X25519 as the fallback; responses carry HSTS, `nosniff`, `no-referrer` and `DENY` framing headers. Plain HTTP is
 refused on anything but a loopback address. Jobs accepted by the server never delete anything (sources and
