@@ -672,3 +672,11 @@ pub struct SearchResults {
     pub indexed: i64,
     pub images: i64,
 }
+
+/// `GET /api/v1/labels`: a content filter and how many photos it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelCount {
+    pub id: String,
+    pub name: String,
+    pub count: i64,
+}

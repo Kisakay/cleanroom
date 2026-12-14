@@ -214,8 +214,9 @@ Progress on `next`: search in any language and "more like this" work on the serv
 installs the model from the dashboard (894 MB), an index job embeds photos decoded from the originals (pausable,
 cancellable, resumable; photos that cannot be read are marked and skipped), and vectors live in the catalogue
 (`embeddings` table, SQLite and PostgreSQL). Search compares the query with every vector in memory and keeps the
-photos well above the query's average (measured on a real library: see `dev/ai-spike`). Remaining: content filters
-and labels (to be checked by eye first), quality filters, video frames, GPU execution, and search in the desktop app. Imports already queue the
+photos well above the query's average (measured on a real library: see `dev/ai-spike`). Content filters: fifteen labels
+(people, pets, food, receipts, screenshots...) shown as filters in the gallery, any result list can become an album;
+the labels still need checking by eye on real photos. Remaining: quality filters, video frames, GPU execution, and search in the desktop app. Imports already queue the
 indexing of their new photos (at low priority) once the model is installed.
 
 - **Natural-language search**: type "red car", "snow in the mountains" or "birthday cake". Results come from image

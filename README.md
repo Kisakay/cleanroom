@@ -279,6 +279,7 @@ it, so that the first person to reach the server cannot take it over.
 | `GET /api/v1/health`, `/api/v1/stats` | Server status and library counters |
 | `GET /api/v1/media`, `/api/v1/thumbnail` | Paged, filtered, sorted gallery and cached thumbnails |
 | `GET /api/v1/storage` | Space used by kind, year and camera |
+| `GET /api/v1/labels`, `GET /api/v1/labels/{id}` | Content filters (people, pets, food, receipts, screenshots...) |
 | `GET /api/v1/ai`, `GET /api/v1/search?q=`, `GET /api/v1/similar?path=` | AI search in any language and "more like this" (jobs `install_model`, `index`) |
 | `GET /api/v1/duplicates`, `POST /api/v1/duplicates/{id}` | Near-duplicate pairs to review; keep one, the other, or both |
 | `GET`/`POST /api/v1/jobs`, `POST /api/v1/jobs/{id}/cancel\|pause\|resume` | Background jobs (import, simulate, verify, near-duplicate scan) with priorities and a history that survives restarts |

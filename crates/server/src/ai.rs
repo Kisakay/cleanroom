@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{anyhow, bail, Result};
-use axum::extract::{Query, State};
+use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use cleanroom_ai::{Embed, MULTILINGUAL_CLIP};
-use cleanroom_api::{AiStatus, Scope, SearchHit, SearchResults};
+use cleanroom_api::{AiStatus, LabelCount, Scope, SearchHit, SearchResults};
 use cleanroom_core::util::{Callback, Cancelled, Flag};
 use cleanroom_store::Store;
 use serde::Deserialize;
@@ -31,17 +31,26 @@ const CUT_SPREADS: f32 = 2.0;
 const MIN_RESULTS: usize = 12;
 
 type Vectors = Arc<Vec<(String, Vec<f32>)>>;
+/// For each label, its photos best first: (standing, cosine similarity, path).
+type Classes = Arc<Vec<Vec<(f32, f32, String)>>>;
 
 pub struct Ai {
     pub models: PathBuf,
     pub threads: usize,
     embedder: Mutex<Option<Box<dyn Embed>>>,
     vectors: RwLock<Option<Vectors>>,
+    classes: RwLock<Option<Classes>>,
 }
 
 impl Ai {
     pub fn new(models: PathBuf) -> Self {
-        Self { models, threads: DEFAULT_THREADS, embedder: Mutex::new(None), vectors: RwLock::new(None) }
+        Self {
+            models,
+            threads: DEFAULT_THREADS,
+            embedder: Mutex::new(None),
+            vectors: RwLock::new(None),
+            classes: RwLock::new(None),
+        }
     }
 
     /// Uses this embedder instead of loading the installed model (tests, other models).
@@ -87,6 +96,27 @@ impl Ai {
 
     pub fn invalidate(&self) {
         *self.vectors.write().unwrap() = None;
+        *self.classes.write().unwrap() = None;
+    }
+
+    /// Each label's vector: the mean of its phrasings' vectors. Blocking.
+    fn label_vectors(&self) -> Result<Vec<Vec<f32>>> {
+        self.with_embedder(|embedder| {
+            LABELS
+                .iter()
+                .map(|label| {
+                    let mut sum = vec![0f32; 0];
+                    for prompt in label.prompts {
+                        let vector = embedder.text(prompt)?;
+                        if sum.is_empty() {
+                            sum = vec![0.0; vector.len()];
+                        }
+                        sum.iter_mut().zip(&vector).for_each(|(s, v)| *s += v);
+                    }
+                    Ok(cleanroom_ai::normalise(sum))
+                })
+                .collect()
+        })
     }
 
     async fn vectors(&self, store: &Store) -> Result<Vectors> {
@@ -291,9 +321,143 @@ pub async fn similar(State(state): State<Arc<AppState>>, caller: Caller, Query(q
     Ok(Json(rank(&state, vector, query.limit.unwrap_or(60), Some(&query.path)).await?))
 }
 
+// ------------------------------------------------------------------ content labels
+
+/// A content filter: a name, and phrasings whose mean vector describes it (the text encoder understands any
+/// language, so English phrasings serve every user).
+pub struct Label {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub prompts: &'static [&'static str],
+}
+
+pub const LABELS: &[Label] = &[
+    Label { id: "people", name: "People", prompts: &["a photo of people", "a portrait of a person", "a group of friends"] },
+    Label { id: "selfies", name: "Selfies", prompts: &["a selfie", "a selfie taken with a phone at arm's length"] },
+    Label { id: "pets", name: "Pets", prompts: &["a photo of a cat", "a photo of a dog", "a pet animal"] },
+    Label { id: "food", name: "Food", prompts: &["a plate of food", "a meal on a table", "a dish at a restaurant"] },
+    Label { id: "landscapes", name: "Landscapes", prompts: &["a landscape", "a view of mountains", "a view of the sea"] },
+    Label { id: "nature", name: "Nature", prompts: &["trees and plants in nature", "flowers", "a forest"] },
+    Label { id: "beach", name: "Beach", prompts: &["a beach", "people at the seaside"] },
+    Label { id: "snow", name: "Snow", prompts: &["snow", "a snowy landscape in winter"] },
+    Label { id: "city", name: "City", prompts: &["a city street", "buildings in a town"] },
+    Label { id: "night", name: "Night", prompts: &["a photo taken at night", "city lights at night"] },
+    Label { id: "cars", name: "Cars", prompts: &["a car", "cars on a road"] },
+    Label { id: "documents", name: "Documents", prompts: &["a document", "a sheet of paper with printed text"] },
+    Label { id: "receipts", name: "Receipts", prompts: &["a shop receipt", "a bill with prices"] },
+    Label { id: "screenshots", name: "Screenshots", prompts: &["a screenshot of a phone screen", "a screenshot of an app"] },
+    Label { id: "memes", name: "Memes", prompts: &["a meme with a funny caption", "an image with text on top"] },
+];
+
+/// How far above a label's average over the library a photo must stand, in standard deviations, to carry it.
+const LABEL_SPREADS: f32 = 2.0;
+
+/// For each label, the photos that carry it, best first, from `scores[photo][label]`. A photo carries at most one
+/// label: the one it stands out most for, compared with the rest of the library, and only when it clearly does;
+/// so a label nothing matches stays empty instead of offering the least bad photos.
+fn classify(scores: &[Vec<f32>], labels: usize) -> Vec<Vec<(f32, usize)>> {
+    let mut out = vec![Vec::new(); labels];
+    if scores.is_empty() {
+        return out;
+    }
+    let n = scores.len() as f32;
+    let mean: Vec<f32> = (0..labels).map(|l| scores.iter().map(|s| s[l]).sum::<f32>() / n).collect();
+    let spread: Vec<f32> = (0..labels)
+        .map(|l| (scores.iter().map(|s| (s[l] - mean[l]).powi(2)).sum::<f32>() / n).sqrt().max(1e-6))
+        .collect();
+    for (photo, row) in scores.iter().enumerate() {
+        let best = (0..labels).map(|l| (l, (row[l] - mean[l]) / spread[l])).max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((label, standing)) = best.filter(|(_, standing)| *standing >= LABEL_SPREADS) {
+            out[label].push((standing, photo));
+        }
+    }
+    for list in &mut out {
+        list.sort_by(|a, b| b.0.total_cmp(&a.0));
+    }
+    out
+}
+
+async fn classes(state: &Arc<AppState>) -> Result<Classes, Failure> {
+    if let Some(classes) = state.ai.classes.read().unwrap().clone() {
+        return Ok(classes);
+    }
+    let vectors = state.ai.vectors(&state.store).await?;
+    let worker = state.clone();
+    let labels = tokio::task::spawn_blocking(move || worker.ai.label_vectors())
+        .await
+        .map_err(|e| anyhow!("{e}"))?
+        .map_err(not_ready)?;
+    let scores: Vec<Vec<f32>> = vectors
+        .iter()
+        .map(|(_, vector)| labels.iter().map(|label| cleanroom_ai::similarity(label, vector)).collect())
+        .collect();
+    let classes: Classes = Arc::new(
+        classify(&scores, labels.len())
+            .into_iter()
+            .enumerate()
+            .map(|(label, list)| {
+                list.into_iter().map(|(standing, photo)| (standing, scores[photo][label], vectors[photo].0.clone())).collect()
+            })
+            .collect(),
+    );
+    *state.ai.classes.write().unwrap() = Some(classes.clone());
+    Ok(classes)
+}
+
+pub async fn labels(State(state): State<Arc<AppState>>, caller: Caller) -> Result<Json<Vec<LabelCount>>, Failure> {
+    caller.require(Scope::Read)?;
+    let classes = classes(&state).await?;
+    Ok(Json(LABELS
+        .iter()
+        .zip(classes.iter())
+        .map(|(label, list)| LabelCount { id: label.id.into(), name: label.name.into(), count: list.len() as i64 })
+        .collect()))
+}
+
+#[derive(Deserialize)]
+pub struct LabelQuery {
+    limit: Option<usize>,
+}
+
+pub async fn label(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(id): UrlPath<String>,
+                   Query(query): Query<LabelQuery>) -> Result<Json<SearchResults>, Failure> {
+    caller.require(Scope::Read)?;
+    let Some(index) = LABELS.iter().position(|label| label.id == id) else {
+        return Err(Failure(StatusCode::NOT_FOUND, "Unknown label".into()));
+    };
+    let classes = classes(&state).await?;
+    let chosen: Vec<&(f32, f32, String)> = classes[index].iter().take(query.limit.unwrap_or(120).clamp(1, 1000)).collect();
+    let paths: Vec<String> = chosen.iter().map(|(_, _, path)| path.clone()).collect();
+    let cosine: std::collections::HashMap<&String, f32> = chosen.iter().map(|(_, score, path)| (path, *score)).collect();
+    let hits = state.store.media_by_paths(&paths).await?
+        .into_iter()
+        .map(|item| SearchHit { score: cosine[&item.path], item })
+        .collect();
+    let (indexed, images) = state.store.index_progress(&state.ai.model()).await?;
+    Ok(Json(SearchResults { hits, indexed, images }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_carries_the_label_it_stands_out_for_and_empty_labels_stay_empty() {
+        // 100 photos and three labels: photos 0-4 stand out for label 0, 5-9 for label 1, nothing for label 2.
+        let scores: Vec<Vec<f32>> = (0..100)
+            .map(|i| match i {
+                0..=4 => vec![0.30, 0.20, 0.20],
+                5..=9 => vec![0.20, 0.31, 0.20],
+                _ => vec![0.20 + (i % 3) as f32 * 0.002, 0.20, 0.20 + (i % 2) as f32 * 0.002],
+            })
+            .collect();
+        let classes = classify(&scores, 3);
+        assert_eq!(classes[0].iter().map(|(_, p)| *p).collect::<Vec<_>>().len(), 5);
+        assert!(classes[0].iter().all(|(_, p)| *p < 5));
+        assert!(classes[1].iter().all(|(_, p)| (5..10).contains(p)) && classes[1].len() == 5);
+        assert!(classes[2].is_empty(), "no photo stands out for it");
+        assert!(classify(&[], 3).iter().all(Vec::is_empty));
+    }
 
     #[test]
     fn results_keep_the_clear_matches_but_never_too_few() {

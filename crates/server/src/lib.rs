@@ -99,6 +99,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/ai", get(ai::status))
         .route("/api/v1/search", get(ai::search))
         .route("/api/v1/similar", get(ai::similar))
+        .route("/api/v1/labels", get(ai::labels))
+        .route("/api/v1/labels/{id}", get(ai::label))
         .route("/api/v1/duplicates", get(library::duplicates))
         .route("/api/v1/duplicates/{id}", post(library::resolve))
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))

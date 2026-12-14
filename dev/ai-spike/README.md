@@ -102,3 +102,20 @@ the measurements). The engine had already flagged 486 of them as screenshots, wh
 - **Text against labels**: "a screenshot of a phone" did not single out the flagged screenshots, while image-to-image
   similarity did; the text side, the flags (a heuristic) or both are imperfect. Label filters will need checking by
   eye before they are offered.
+
+## Content filters
+
+Fifteen labels (people, selfies, pets, food, landscapes, nature, beach, snow, city, night, cars, documents,
+receipts, screenshots, memes) are each described by two or three English phrasings, whose mean vector is the
+label. A photo carries at most one label: the one it stands out most for compared with the rest of the library, in
+standard deviations, and only above a cut. On the same real library:
+
+| Cut | Photos labelled | Smallest label | Largest label |
+|---|---:|---:|---:|
+| 1.0 | 76 % | 251 | 1,351 |
+| 1.5 | 54 % | 182 | 773 |
+| 2.0 | 36 % | 116 | 489 |
+
+The cut is 2.0, for precision. The counts are spread suspiciously evenly across labels (a relative rule gives every
+label its share), so the labels must be checked by eye on real photos before they are trusted; nothing is applied
+to the photos, a filter only shows them.
