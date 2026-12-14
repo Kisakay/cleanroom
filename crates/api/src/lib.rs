@@ -224,3 +224,147 @@ pub enum Event {
     /// The library content changed (after an import, for example): reload what is displayed.
     LibraryChanged,
 }
+
+// --------------------------------------------------------------------------- authentication
+
+/// Permission carried by a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// Browse the gallery, thumbnails, statistics, jobs and events.
+    Read,
+    /// Add photos (imports, uploads).
+    Upload,
+    /// Change the library without deleting: albums, tags, layout, verification.
+    Organise,
+    /// Delete media, clear duplicates, clean sources.
+    Delete,
+    /// Accounts, devices, server settings, audit log.
+    Admin,
+}
+
+impl Scope {
+    pub const ALL: [Scope; 5] = [Scope::Read, Scope::Upload, Scope::Organise, Scope::Delete, Scope::Admin];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::Read => "read",
+            Scope::Upload => "upload",
+            Scope::Organise => "organise",
+            Scope::Delete => "delete",
+            Scope::Admin => "admin",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|scope| scope.as_str() == value)
+    }
+
+    /// Stored form: comma-separated, sorted, without duplicates.
+    pub fn join(scopes: &[Scope]) -> String {
+        let mut scopes = scopes.to_vec();
+        scopes.sort();
+        scopes.dedup();
+        scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",")
+    }
+
+    pub fn split(text: &str) -> Vec<Scope> {
+        text.split(',').filter_map(Scope::parse).collect()
+    }
+}
+
+/// `POST /api/v1/auth/setup`: creates the owner account; only possible while no account exists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupRequest {
+    pub username: String,
+    pub password: String,
+}
+
+/// `POST /api/v1/auth/login`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+    /// Required when two-factor authentication is on.
+    pub totp: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthUser {
+    pub id: i64,
+    pub username: String,
+    pub role: String,
+    pub totp_enabled: bool,
+}
+
+/// A new session. The token is shown once: send it as `Authorization: Bearer <token>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionToken {
+    pub token: String,
+    pub expires: String,
+    pub scopes: Vec<Scope>,
+    pub user: AuthUser,
+}
+
+/// `GET /api/v1/auth/me`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Me {
+    pub user: AuthUser,
+    pub scopes: Vec<Scope>,
+    pub device_id: Option<i64>,
+    pub expires: String,
+}
+
+/// `POST /api/v1/auth/totp/setup`: a secret to add to an authenticator app, not active until confirmed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TotpSetup {
+    pub secret: String,
+    pub uri: String,
+}
+
+/// `POST /api/v1/auth/totp/enable` and `…/disable`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TotpCode {
+    pub code: String,
+}
+
+/// `POST /api/v1/auth/devices`: enrolls a device with its hybrid Ed25519 + SLH-DSA public key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollDevice {
+    pub name: String,
+    pub public_key: String,
+    pub scopes: Vec<Scope>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub id: i64,
+    pub name: String,
+    pub fingerprint: String,
+    pub scopes: Vec<Scope>,
+    pub created: String,
+    pub last_used: Option<String>,
+    pub revoked: Option<String>,
+}
+
+/// `POST /api/v1/auth/challenge`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChallengeRequest {
+    pub device_id: i64,
+}
+
+/// A one-time challenge to sign with the device key, valid for one minute.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Challenge {
+    pub nonce: String,
+    pub server_id: String,
+    pub expires: String,
+}
+
+/// `POST /api/v1/auth/device-login`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceLogin {
+    pub device_id: i64,
+    pub nonce: String,
+    pub signature: String,
+}

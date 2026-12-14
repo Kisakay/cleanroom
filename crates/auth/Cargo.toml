@@ -1,0 +1,22 @@
+[package]
+name = "cleanroom-auth"
+description = "Cleanroom authentication primitives: hybrid Ed25519 + SLH-DSA (FIPS 205) device keys, Argon2id passwords, TOTP, session tokens."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+slh-dsa.workspace = true
+ed25519-dalek.workspace = true
+argon2.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+data-encoding.workspace = true

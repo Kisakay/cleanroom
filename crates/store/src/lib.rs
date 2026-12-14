@@ -5,6 +5,8 @@
 //! PostgreSQL would otherwise widen an aggregate to `numeric`. Each backend has its own migrations
 //! (`migrations/sqlite`, `migrations/postgres`); version 1 is the Cleanroom 3.0 schema.
 
+pub mod auth;
+
 use std::path::Path;
 use std::str::FromStr;
 

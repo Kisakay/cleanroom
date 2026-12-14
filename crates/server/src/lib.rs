@@ -3,6 +3,7 @@
 //! Until authentication exists (roadmap phase 1), the server only accepts a loopback address: it is reachable
 //! from this computer and nowhere else.
 
+pub mod auth;
 pub mod jobs;
 
 use std::convert::Infallible;
@@ -15,9 +16,10 @@ use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use cleanroom_api::{ApiError, Health, Job, JobRequest, LibraryStats, MediaPage, MediaQuery};
+use auth::{AuthState, Caller};
+use cleanroom_api::{ApiError, Health, Job, JobKind, JobRequest, LibraryStats, MediaPage, MediaQuery, Scope};
 use cleanroom_store::Store;
 use jobs::Jobs;
 use serde::Deserialize;
@@ -31,6 +33,7 @@ pub struct AppState {
     pub library: PathBuf,
     pub store: Store,
     pub jobs: Arc<Jobs>,
+    pub auth: AuthState,
 }
 
 /// Opens a library for serving: the engine upgrades it first (folder names, legacy schema), exactly as the
@@ -47,7 +50,8 @@ pub async fn open(library: &Path, database_url: Option<&str>) -> Result<AppState
     };
     store.migrate().await?;
     let jobs = Jobs::start(library.clone(), store.clone()).await?;
-    Ok(AppState { library, store, jobs })
+    let auth = AuthState::load(&store).await?;
+    Ok(AppState { library, store, jobs, auth })
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -62,6 +66,18 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/jobs/{id}/pause", post(pause_job))
         .route("/api/v1/jobs/{id}/resume", post(resume_job))
         .route("/api/v1/events", get(events))
+        .route("/api/v1/auth/setup", post(auth::setup))
+        .route("/api/v1/auth/login", post(auth::login))
+        .route("/api/v1/auth/logout", post(auth::logout))
+        .route("/api/v1/auth/me", get(auth::me))
+        .route("/api/v1/auth/totp/setup", post(auth::totp_setup))
+        .route("/api/v1/auth/totp/enable", post(auth::totp_enable))
+        .route("/api/v1/auth/totp/disable", post(auth::totp_disable))
+        .route("/api/v1/auth/devices", get(auth::devices).post(auth::enroll))
+        .route("/api/v1/auth/devices/{id}", delete(auth::revoke))
+        .route("/api/v1/auth/challenge", post(auth::challenge))
+        .route("/api/v1/auth/device-login", post(auth::device_login))
+        .route("/api/v1/auth/audit", get(auth::audit_log))
         .with_state(state)
 }
 
@@ -85,7 +101,7 @@ pub async fn serve(state: AppState, bind: SocketAddr) -> Result<()> {
 
 // ------------------------------------------------------------------ handlers
 
-struct Failure(StatusCode, String);
+pub struct Failure(pub StatusCode, pub String);
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
@@ -108,11 +124,14 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Health> {
     })
 }
 
-async fn stats(State(state): State<Arc<AppState>>) -> Result<Json<LibraryStats>, Failure> {
+async fn stats(State(state): State<Arc<AppState>>, caller: Caller) -> Result<Json<LibraryStats>, Failure> {
+    caller.require(Scope::Read)?;
     Ok(Json(state.store.stats().await?))
 }
 
-async fn media(State(state): State<Arc<AppState>>, Query(query): Query<MediaQuery>) -> Result<Json<MediaPage>, Failure> {
+async fn media(State(state): State<Arc<AppState>>, caller: Caller, Query(query): Query<MediaQuery>)
+               -> Result<Json<MediaPage>, Failure> {
+    caller.require(Scope::Read)?;
     Ok(Json(state.store.media_page(&query).await?))
 }
 
@@ -131,7 +150,9 @@ fn library_media(library: &Path, relative: &str) -> Option<PathBuf> {
     (allowed && plain).then(|| library.join(path))
 }
 
-async fn thumbnail(State(state): State<Arc<AppState>>, Query(query): Query<ThumbnailQuery>) -> Result<Response, Failure> {
+async fn thumbnail(State(state): State<Arc<AppState>>, caller: Caller, Query(query): Query<ThumbnailQuery>)
+                   -> Result<Response, Failure> {
+    caller.require(Scope::Read)?;
     let Some(source) = library_media(&state.library, &query.path) else {
         return Err(Failure(StatusCode::BAD_REQUEST, "Invalid media path".into()));
     };
@@ -159,41 +180,56 @@ fn not_found() -> Failure {
     Failure(StatusCode::NOT_FOUND, "Job not found".into())
 }
 
-async fn list_jobs(State(state): State<Arc<AppState>>, Query(query): Query<JobsQuery>) -> Result<Json<Vec<Job>>, Failure> {
+async fn list_jobs(State(state): State<Arc<AppState>>, caller: Caller, Query(query): Query<JobsQuery>)
+                   -> Result<Json<Vec<Job>>, Failure> {
+    caller.require(Scope::Read)?;
     Ok(Json(state.jobs.list(query.limit.unwrap_or(50)).await?))
 }
 
-async fn submit_job(State(state): State<Arc<AppState>>, Json(request): Json<JobRequest>)
+async fn submit_job(State(state): State<Arc<AppState>>, caller: Caller, Json(request): Json<JobRequest>)
                     -> Result<(StatusCode, Json<Job>), Failure> {
+    caller.require(match request.kind {
+        JobKind::Import | JobKind::Simulate => Scope::Upload,
+        JobKind::Verify => Scope::Organise,
+    })?;
     let job = state.jobs.submit(request).await.map_err(|message| Failure(StatusCode::BAD_REQUEST, message))?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
-async fn job(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<i64>) -> Result<Json<Job>, Failure> {
+async fn job(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(id): UrlPath<i64>) -> Result<Json<Job>, Failure> {
+    caller.require(Scope::Read)?;
     state.jobs.get(id).await?.map(Json).ok_or_else(not_found)
 }
 
-async fn cancel_job(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<i64>) -> Result<Json<Job>, Failure> {
+async fn cancel_job(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(id): UrlPath<i64>)
+                    -> Result<Json<Job>, Failure> {
+    caller.require(Scope::Organise)?;
     state.jobs.cancel(id).await?.map(Json).ok_or_else(not_found)
 }
 
-async fn pause_job(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<i64>) -> Result<Json<Job>, Failure> {
+async fn pause_job(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(id): UrlPath<i64>)
+                   -> Result<Json<Job>, Failure> {
+    caller.require(Scope::Organise)?;
     state.jobs.pause(id, true).map(Json).ok_or_else(|| Failure(StatusCode::CONFLICT, "Only the running job can be paused".into()))
 }
 
-async fn resume_job(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<i64>) -> Result<Json<Job>, Failure> {
+async fn resume_job(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(id): UrlPath<i64>)
+                    -> Result<Json<Job>, Failure> {
+    caller.require(Scope::Organise)?;
     state.jobs.pause(id, false).map(Json).ok_or_else(|| Failure(StatusCode::CONFLICT, "Only the running job can be resumed".into()))
 }
 
 /// Live events (Server-Sent Events). A client that falls too far behind is told to reload.
-async fn events(State(state): State<Arc<AppState>>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+async fn events(State(state): State<Arc<AppState>>, caller: Caller)
+                -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, Failure> {
+    caller.require(Scope::Read)?;
     let stream = BroadcastStream::new(state.jobs.subscribe()).map(|event| {
         Ok(match event {
             Ok(event) => SseEvent::default().json_data(&event).unwrap_or_else(|_| SseEvent::default().comment("skipped")),
             Err(_) => SseEvent::default().event("lagged").data("reload"),
         })
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 #[cfg(test)]

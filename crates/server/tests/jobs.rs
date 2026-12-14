@@ -1,5 +1,7 @@
 //! Background jobs: submission, execution with the real engine, live events, priorities, cancel, restart.
 
+mod support;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,15 +11,13 @@ use cleanroom_api::{Event, Job, JobKind, JobRequest, JobState, LibraryStats};
 use cleanroom_server::jobs::Jobs;
 use cleanroom_store::Store;
 use cleanroom_testkit::*;
-use http_body_util::BodyExt;
+use support::*;
 use tower::ServiceExt;
 
-async fn call(router: &axum::Router, method: &str, uri: &str, body: Option<serde_json::Value>) -> (StatusCode, Vec<u8>) {
-    let request = Request::builder().method(method).uri(uri).header("content-type", "application/json");
-    let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
-    let response = router.clone().oneshot(request.body(body).unwrap()).await.unwrap();
-    let status = response.status();
-    (status, response.into_body().collect().await.unwrap().to_bytes().to_vec())
+async fn call(router: &axum::Router, token: &str, method: &str, uri: &str, body: Option<serde_json::Value>)
+              -> (StatusCode, Vec<u8>) {
+    let (status, _, body) = send(router, method, uri, Some(token), body).await;
+    (status, body)
 }
 
 fn import(source: &std::path::Path, priority: i64) -> JobRequest {
@@ -43,9 +43,10 @@ async fn import_job_runs_end_to_end_over_http() {
     let state = Arc::new(cleanroom_server::open(&env.library, None).await.unwrap());
     let mut events = state.jobs.subscribe();
     let router = cleanroom_server::router(state.clone());
+    let token = owner_token(&router).await;
 
     let request = serde_json::json!({"kind": "import", "source": env.source.display().to_string()});
-    let (status, body) = call(&router, "POST", "/api/v1/jobs", Some(request)).await;
+    let (status, body) = call(&router, &token, "POST", "/api/v1/jobs", Some(request)).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{}", String::from_utf8_lossy(&body));
     let job: Job = serde_json::from_slice(&body).unwrap();
     assert_eq!(job.state, JobState::Queued);
@@ -57,7 +58,7 @@ async fn import_job_runs_end_to_end_over_http() {
     assert!(done.started.is_some() && done.finished.is_some());
 
     // The gallery was refreshed: the new photos are listed at once.
-    let (_, body) = call(&router, "GET", "/api/v1/stats", None).await;
+    let (_, body) = call(&router, &token, "GET", "/api/v1/stats", None).await;
     let stats: LibraryStats = serde_json::from_slice(&body).unwrap();
     assert_eq!(stats.media, 2);
 
@@ -76,7 +77,7 @@ async fn import_job_runs_end_to_end_over_http() {
     assert!(seen.contains(&"progress".to_string()), "{seen:?}");
     assert_eq!(&seen[seen.len() - 2..], ["done", "library_changed"], "{seen:?}");
 
-    let (status, body) = call(&router, "GET", "/api/v1/jobs", None).await;
+    let (status, body) = call(&router, &token, "GET", "/api/v1/jobs", None).await;
     assert_eq!(status, StatusCode::OK);
     let list: Vec<Job> = serde_json::from_slice(&body).unwrap();
     assert_eq!(list[0].id, job.id);
@@ -86,20 +87,21 @@ async fn import_job_runs_end_to_end_over_http() {
 async fn invalid_requests_are_refused() {
     let env = Env::new();
     let router = cleanroom_server::router(Arc::new(cleanroom_server::open(&env.library, None).await.unwrap()));
+    let token = owner_token(&router).await;
     for request in [
         serde_json::json!({"kind": "import"}),
         serde_json::json!({"kind": "import", "source": "relative/folder"}),
         serde_json::json!({"kind": "import", "source": "/no/such/folder"}),
         serde_json::json!({"kind": "verify", "sensitivity": "extreme"}),
     ] {
-        let (status, body) = call(&router, "POST", "/api/v1/jobs", Some(request.clone())).await;
+        let (status, body) = call(&router, &token, "POST", "/api/v1/jobs", Some(request.clone())).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{request} {}", String::from_utf8_lossy(&body));
     }
-    let (status, _) = call(&router, "POST", "/api/v1/jobs", Some(serde_json::json!({"kind": "erase"}))).await;
+    let (status, _) = call(&router, &token, "POST", "/api/v1/jobs", Some(serde_json::json!({"kind": "erase"}))).await;
     assert!(status.is_client_error(), "unknown kinds are refused");
-    let (status, _) = call(&router, "GET", "/api/v1/jobs/999", None).await;
+    let (status, _) = call(&router, &token, "GET", "/api/v1/jobs/999", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = call(&router, "POST", "/api/v1/jobs/999/pause", None).await;
+    let (status, _) = call(&router, &token, "POST", "/api/v1/jobs/999/pause", None).await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
@@ -160,7 +162,9 @@ async fn jobs_left_running_by_a_previous_run_are_marked_interrupted() {
 async fn events_endpoint_is_a_server_sent_event_stream() {
     let env = Env::new();
     let router = cleanroom_server::router(Arc::new(cleanroom_server::open(&env.library, None).await.unwrap()));
-    let response = router.oneshot(Request::get("/api/v1/events").body(Body::empty()).unwrap()).await.unwrap();
+    let token = owner_token(&router).await;
+    let request = Request::get("/api/v1/events").header("authorization", format!("Bearer {token}"));
+    let response = router.oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-type"], "text/event-stream");
 }

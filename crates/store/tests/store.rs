@@ -65,6 +65,28 @@ async fn suite(store: Store) {
         .unwrap();
     assert_eq!((clamped.items.len(), clamped.offset), (4, 0));
 
+    // Accounts, devices, sessions and challenges.
+    assert_eq!(store.user_count().await.unwrap(), 0);
+    let user = store.create_user("owner", "$argon2id$hash", "owner", "2026-01-01T00:00:00Z").await.unwrap();
+    assert_eq!(store.user_by_name("owner").await.unwrap().unwrap().id, user);
+    assert!(store.use_totp_step(user, 10).await.unwrap());
+    assert!(!store.use_totp_step(user, 10).await.unwrap(), "a TOTP step is accepted once");
+    assert!(store.use_totp_step(user, 11).await.unwrap());
+    let device = store.create_device(user, "Phone", "key", "read", "2026-01-01T00:00:00Z").await.unwrap();
+    store.create_session("hash-a", user, Some(device), "read", "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z")
+        .await
+        .unwrap();
+    assert!(store.session("hash-a", "2026-01-01T00:30:00Z").await.unwrap().is_some());
+    assert!(store.session("hash-a", "2026-01-01T02:00:00Z").await.unwrap().is_none(), "expired");
+    store.create_challenge("nonce", device, "2026-01-01T00:01:00Z", "2026-01-01T00:00:00Z").await.unwrap();
+    assert!(!store.take_challenge("nonce", device + 1, "2026-01-01T00:00:10Z").await.unwrap(), "other device");
+    assert!(store.take_challenge("nonce", device, "2026-01-01T00:00:10Z").await.unwrap());
+    assert!(!store.take_challenge("nonce", device, "2026-01-01T00:00:20Z").await.unwrap(), "used once");
+    assert!(store.revoke_device(device, user, "2026-01-01T00:40:00Z").await.unwrap());
+    assert!(store.session("hash-a", "2026-01-01T00:45:00Z").await.unwrap().is_none(), "revoked device");
+    store.audit("2026-01-01T00:00:00Z", Some(user), "login", None).await.unwrap();
+    assert_eq!(store.audit_log(10).await.unwrap()[0].action, "login");
+
     assert_eq!(store.setting("layout").await.unwrap(), None);
     store.set_setting("layout", "month").await.unwrap();
     store.set_setting("layout", "day").await.unwrap();

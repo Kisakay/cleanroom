@@ -40,6 +40,11 @@ Progress on `next`: Cargo workspace, versioned schema, async store on SQLite and
 queue with priorities, pause, cancel and persistent history, and live events over SSE are done. Remaining: moving
 the engine operations to async one by one.
 
+Phase 1 progress on `next`: accounts (Argon2id), opt-in TOTP, hybrid Ed25519 + SLH-DSA device keys with one-time
+challenges, scoped sessions on every route, sign-in lockout and the audit log are done. Remaining: TLS and network
+access, client remotes (`cleanroom remote`, keyring storage), roles beyond the owner, share links, then the web
+dashboard.
+
 - **Cargo workspace.** Split the crate into `cleanroom-core` (engine, no UI), `cleanroom-server`, `cleanroom-cli`
   and `cleanroom-desktop`. The core stays a plain library that the other three call.
 - **Versioned schema migrations.** Replace the scattered `CREATE TABLE IF NOT EXISTS` calls with numbered migrations
@@ -245,7 +250,8 @@ Decided:
 | Desktop app | Stays a native Rust app on egui, client of the server, with tray, devices and the local server. GPUI was considered and rejected: no gain that matters for a gallery, a full rewrite, a less stable API and younger Windows support |
 | Web front-end | Rust compiled to WebAssembly, types shared with the server through `cleanroom-api` |
 | Passwords | Argon2id |
-| Device and server authentication | SLH-DSA (FIPS 205) challenge-response, short-lived session tokens |
+| Device and server authentication | Hybrid Ed25519 + SLH-DSA-SHA2-128s (FIPS 205) challenge-response, short-lived session tokens. Both signatures must verify: the `slh-dsa` crate has not been independently audited, so Ed25519 keeps sign-in secure meanwhile |
+| SLH-DSA parameter set | `128s`. Measured (release build, desktop CPU): 134 ms to sign a sign-in on the device, 0.2 ms to verify on the server, 7.9 KB per signature, 18 ms to create a key. Signing happens once an hour per device, so the slower but smaller `s` set is the better trade-off |
 | Two-factor authentication | TOTP, opt-in |
 | AI runtime | Chosen on measured trade-offs (see the AI spike) |
 | Engine model | Asynchronous: `tokio`, `sqlx` (SQLite and PostgreSQL with the same queries), `axum` server; disk and CPU-heavy work runs on blocking threads |
@@ -256,7 +262,6 @@ Still open:
 | Question | Options | Leaning |
 |---|---|---|
 | Rust web framework | Leptos, Dioxus, or egui itself compiled to WebAssembly (one UI shared with the desktop app, but canvas-rendered: weaker accessibility, no native text selection, larger bundle) | Spike: bundle size, gallery scroll speed, accessibility, server-side rendering, code shared with the desktop |
-| SLH-DSA parameter set | `128s` (smaller signatures, slower signing) or `128f` (faster signing, larger signatures) | Measure sign-in time on a low-end phone and a desktop |
 | Multi-user | One owner only, or several accounts sharing a library | Owner plus scoped device tokens first; roles next |
 
 ---

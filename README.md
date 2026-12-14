@@ -249,6 +249,7 @@ The code is a Cargo workspace:
 | `cleanroom-api` | `crates/api` | Types shared by the server and its clients (desktop, web, CLI). |
 | `cleanroom-store` | `crates/store` | Asynchronous catalogue store on SQLite or PostgreSQL (`sqlx`). |
 | `cleanroom-server` | `crates/server` | `cleanroomd`, the HTTP API (`axum`). |
+| `cleanroom-auth` | `crates/auth` | Argon2id passwords, TOTP, hybrid Ed25519 + SLH-DSA device keys, session tokens. |
 | `cleanroom-testkit` | `crates/testkit` | Fixtures shared by the integration tests (not published). |
 
 `./dev/check.sh` also runs the store tests against a throwaway PostgreSQL server when PostgreSQL is installed
@@ -269,6 +270,7 @@ curl http://127.0.0.1:8740/api/v1/stats
 | `GET /api/v1/media`, `/api/v1/thumbnail` | Paged, filtered, sorted gallery and cached thumbnails |
 | `GET`/`POST /api/v1/jobs`, `POST /api/v1/jobs/{id}/cancel\|pause\|resume` | Background jobs (import, simulate, verify) with priorities and a history that survives restarts |
 | `GET /api/v1/events` | Live job progress and library changes (Server-Sent Events) |
+| `/api/v1/auth/*` | Setup, sign-in, two-factor, devices, challenges and the audit log |
 
 ```sh
 curl -X POST -H 'content-type: application/json' \
@@ -276,8 +278,15 @@ curl -X POST -H 'content-type: application/json' \
 curl -N http://127.0.0.1:8740/api/v1/events
 ```
 
-There is no authentication yet: the server refuses to listen on anything but a loopback address, and the jobs it
-accepts never delete anything (sources and archives are always kept).
+Every route except `/api/v1/health` needs a session: create the owner account once with
+`POST /api/v1/auth/setup`, then sign in with `POST /api/v1/auth/login` (password, plus a TOTP code if two-factor
+authentication is on) and send `Authorization: Bearer <token>`. Devices enroll a hybrid Ed25519 + SLH-DSA
+(FIPS 205) key and sign in by signing a one-time challenge. Sessions carry scopes (`read`, `upload`, `organise`,
+`delete`, `admin`) checked on every route; failed sign-ins lock an account for 15 minutes, and sign-ins, device
+changes and two-factor changes are written to an audit log.
+
+Until TLS lands, the server still refuses to listen on anything but a loopback address, and the jobs it accepts
+never delete anything (sources and archives are always kept).
 
 ## Roadmap
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "crates/app", "crates/testkit", "crates/api", "crates/store", "crates/server"]
+members = ["crates/core", "crates/cli", "crates/app", "crates/testkit", "crates/api", "crates/store", "crates/server", "crates/auth"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -20,6 +20,7 @@ cleanroom-cli = { path = "crates/cli" }
 cleanroom-testkit = { path = "crates/testkit" }
 cleanroom-api = { path = "crates/api" }
 cleanroom-store = { path = "crates/store" }
+cleanroom-auth = { path = "crates/auth" }
 anyhow = "1"
 thiserror = "2"
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }
@@ -62,6 +63,12 @@ axum = "0.8"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tokio-stream = { version = "0.1", features = ["sync"] }
+slh-dsa = "0.2"
+ed25519-dalek = "2"
+argon2 = "0.5"
+hmac = "0.12"
+getrandom = "0.3"
+data-encoding = "2"
 
 [profile.release]
 opt-level = 3
