@@ -8,5 +8,6 @@ pub mod media;
 pub mod migrate;
 pub mod schema;
 pub mod sorter;
+pub mod thumbnails;
 pub mod util;
 pub mod video;
