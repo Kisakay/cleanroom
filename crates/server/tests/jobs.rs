@@ -152,7 +152,7 @@ async fn jobs_left_running_by_a_previous_run_are_marked_interrupted() {
     let job = store.create_job(&import(&env.source, 0), "2026-01-01T00:00:00").await.unwrap();
     store.update_job(job.id, JobState::Running, Some("2026-01-01T00:00:01"), None, None, None).await.unwrap();
 
-    let restarted = Jobs::start(env.library.clone(), store.clone()).await.unwrap();
+    let restarted = Jobs::start(env.library.clone(), store.clone(), std::sync::Arc::new(cleanroom_server::ai::Ai::new(env.path().join("models")))).await.unwrap();
     let job = restarted.get(job.id).await.unwrap().unwrap();
     assert_eq!(job.state, JobState::Interrupted);
     assert!(job.finished.is_some());

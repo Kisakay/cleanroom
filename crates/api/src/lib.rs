@@ -121,6 +121,10 @@ pub enum JobKind {
     Verify,
     /// Search the library for near-duplicates, to review (`normal` or `large` sensitivity).
     Scan,
+    /// Download the AI search model (checked by SHA-256).
+    InstallModel,
+    /// Compute the AI search vectors of photos that have none yet.
+    Index,
 }
 
 /// `POST /api/v1/jobs`
@@ -182,11 +186,14 @@ impl JobKind {
             JobKind::Simulate => "simulate",
             JobKind::Verify => "verify",
             JobKind::Scan => "scan",
+            JobKind::InstallModel => "install_model",
+            JobKind::Index => "index",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        [JobKind::Import, JobKind::Simulate, JobKind::Verify, JobKind::Scan].into_iter().find(|kind| kind.as_str() == value)
+        [JobKind::Import, JobKind::Simulate, JobKind::Verify, JobKind::Scan, JobKind::InstallModel, JobKind::Index]
+            .into_iter().find(|kind| kind.as_str() == value)
     }
 }
 
@@ -629,4 +636,39 @@ pub struct AcceptEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IgnoreEvent {
     pub id: String,
+}
+
+// --------------------------------------------------------------------------- AI search
+
+/// `GET /api/v1/ai`: the search model and how much of the library it has seen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiStatus {
+    /// This server was built with the AI runtime.
+    pub available: bool,
+    pub model: String,
+    pub label: String,
+    pub licence: String,
+    /// Download size, in bytes.
+    pub size: u64,
+    pub installed: bool,
+    /// Photos with a vector, out of `images`.
+    pub indexed: i64,
+    pub images: i64,
+}
+
+/// One result of a search, best first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub item: MediaItem,
+    /// Cosine similarity with the query, from -1 to 1.
+    pub score: f32,
+}
+
+/// `GET /api/v1/search?q=...` and `GET /api/v1/similar?path=...`
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SearchResults {
+    pub hits: Vec<SearchHit>,
+    /// Photos searched (indexed), out of `images`: a partial index gives partial results.
+    pub indexed: i64,
+    pub images: i64,
 }

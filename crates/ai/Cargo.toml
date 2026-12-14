@@ -1,0 +1,34 @@
+[package]
+name = "cleanroom-ai"
+description = "Cleanroom's local AI search: image and text embeddings from a model running on your machine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["onnx"]
+# The ONNX Runtime embedder (a native library linked in). Without it, only the model manager and the Embed trait.
+onnx = ["dep:ort", "dep:tokenizers"]
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+log = { workspace = true, features = ["std"] }
+reqwest.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
+sha2.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-22"], optional = true }
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"], optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

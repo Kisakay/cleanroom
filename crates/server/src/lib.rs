@@ -3,6 +3,7 @@
 //! Plain HTTP is only served on a loopback address (this computer). Any other address needs TLS (`tls` module):
 //! TLS 1.3 with the hybrid post-quantum key exchange X25519MLKEM768.
 
+pub mod ai;
 pub mod albums;
 pub mod auth;
 pub mod library;
@@ -39,6 +40,8 @@ pub struct AppState {
     pub store: Store,
     pub jobs: Arc<Jobs>,
     pub auth: AuthState,
+    /// AI search: the model (loaded on first use) and the cached vectors.
+    pub ai: Arc<ai::Ai>,
     /// Folder of the built web dashboard, served at `/` when set.
     pub web_root: Option<PathBuf>,
     /// One-time code required to create the owner account, shown in the server console while no account exists:
@@ -78,10 +81,11 @@ pub async fn open(library: &Path, database_url: Option<&str>) -> Result<AppState
         None => Store::open_library(&library).await?,
     };
     store.migrate().await?;
-    let jobs = Jobs::start(library.clone(), store.clone()).await?;
+    let ai = Arc::new(ai::Ai::new(cleanroom_ai::models_dir()));
+    let jobs = Jobs::start(library.clone(), store.clone(), ai.clone()).await?;
     let auth = AuthState::load(&store).await?;
     let setup_code = (store.user_count().await? == 0).then(cleanroom_auth::new_token);
-    Ok(AppState { library, store, jobs, auth, web_root: None, setup_code: Mutex::new(setup_code) })
+    Ok(AppState { library, store, jobs, auth, ai, web_root: None, setup_code: Mutex::new(setup_code) })
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -92,6 +96,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/media", get(media))
         .route("/api/v1/thumbnail", get(thumbnail))
         .route("/api/v1/storage", get(library::storage))
+        .route("/api/v1/ai", get(ai::status))
+        .route("/api/v1/search", get(ai::search))
+        .route("/api/v1/similar", get(ai::similar))
         .route("/api/v1/duplicates", get(library::duplicates))
         .route("/api/v1/duplicates/{id}", post(library::resolve))
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))
@@ -236,7 +243,7 @@ struct ThumbnailQuery {
 }
 
 /// Media path of the library, refused unless it is a plain relative path under dedup or duplicates.
-fn library_media(library: &Path, relative: &str) -> Option<PathBuf> {
+pub(crate) fn library_media(library: &Path, relative: &str) -> Option<PathBuf> {
     let path = Path::new(relative);
     let mut components = path.components();
     let first = components.next()?;
@@ -290,7 +297,8 @@ async fn submit_job(State(state): State<Arc<AppState>>, caller: Caller, Json(req
                     -> Result<(StatusCode, Json<Job>), Failure> {
     caller.require(match request.kind {
         JobKind::Import | JobKind::Simulate => Scope::Upload,
-        JobKind::Verify | JobKind::Scan => Scope::Organise,
+        JobKind::Verify | JobKind::Scan | JobKind::Index => Scope::Organise,
+        JobKind::InstallModel => Scope::Admin,
     })?;
     let job = state.jobs.submit(request).await.map_err(|message| Failure(StatusCode::BAD_REQUEST, message))?;
     Ok((StatusCode::ACCEPTED, Json(job)))

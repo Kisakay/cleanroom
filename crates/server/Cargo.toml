@@ -14,7 +14,14 @@ workspace = true
 name = "cleanroomd"
 path = "src/main.rs"
 
+[features]
+default = ["onnx"]
+# AI search with ONNX Runtime; without it, search answers that the runtime is missing.
+onnx = ["cleanroom-ai/onnx"]
+
 [dependencies]
+cleanroom-ai.workspace = true
+image.workspace = true
 cleanroom-api.workspace = true
 cleanroom-core.workspace = true
 cleanroom-store.workspace = true
@@ -35,6 +42,7 @@ tokio-stream.workspace = true
 log = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+anyhow.workspace = true
 tokio-rustls.workspace = true
 cleanroom-testkit.workspace = true
 tower.workspace = true

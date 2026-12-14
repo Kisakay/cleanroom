@@ -14,6 +14,8 @@ use cleanroom_core::catalog::Catalog;
 use cleanroom_core::sorter::{PhotoSorter, SorterOptions, SENSITIVITY_LABELS};
 use cleanroom_core::util::{self, Callback, Flag};
 use cleanroom_store::Store;
+
+use crate::ai::Ai;
 use tokio::sync::{broadcast, Notify};
 
 /// Number of events a slow client may lag behind before it misses some (it then reloads the job list).
@@ -38,6 +40,7 @@ struct Queue {
 pub struct Jobs {
     library: PathBuf,
     store: Store,
+    ai: Arc<Ai>,
     events: broadcast::Sender<Event>,
     queue: Mutex<Queue>,
     wake: Notify,
@@ -45,13 +48,13 @@ pub struct Jobs {
 
 impl Jobs {
     /// Marks jobs left over by a previous run as interrupted, then starts the worker.
-    pub async fn start(library: PathBuf, store: Store) -> Result<Arc<Self>> {
+    pub async fn start(library: PathBuf, store: Store, ai: Arc<Ai>) -> Result<Arc<Self>> {
         let interrupted = store.interrupt_unfinished_jobs(&util::now()).await?;
         if interrupted > 0 {
             log::warn!("{interrupted} job(s) were interrupted by the previous shutdown");
         }
         let (events, _) = broadcast::channel(EVENT_BUFFER);
-        let jobs = Arc::new(Self { library, store, events, queue: Mutex::default(), wake: Notify::new() });
+        let jobs = Arc::new(Self { library, store, ai, events, queue: Mutex::default(), wake: Notify::new() });
         let worker = jobs.clone();
         tokio::spawn(async move { worker.work().await });
         Ok(jobs)
@@ -170,8 +173,13 @@ impl Jobs {
         self.publish(Event::Job { job: job.clone() });
 
         let callback = self.progress_callback(id);
-        let library = self.library.clone();
-        let outcome = tokio::task::spawn_blocking(move || execute(&library, &job, callback, cancel, pause))
+        let context = Context {
+            library: self.library.clone(),
+            store: self.store.clone(),
+            ai: self.ai.clone(),
+            runtime: tokio::runtime::Handle::current(),
+        };
+        let outcome = tokio::task::spawn_blocking(move || execute(&context, &job, callback, cancel, pause))
             .await
             .unwrap_or_else(|panic| Err(anyhow!("the job stopped unexpectedly: {panic}")));
 
@@ -239,7 +247,7 @@ fn validate(request: &JobRequest) -> Result<(), String> {
             // The engine itself refuses sources inside dedup, duplicates or .cleanroom.
             Ok(())
         }
-        JobKind::Verify => Ok(()),
+        JobKind::Verify | JobKind::InstallModel | JobKind::Index => Ok(()),
         JobKind::Scan if request.sensitivity.as_deref() == Some("exact") => {
             Err("Searching for near-duplicates needs normal or large sensitivity".into())
         }
@@ -247,8 +255,24 @@ fn validate(request: &JobRequest) -> Result<(), String> {
     }
 }
 
-/// Runs one job with the engine (blocking). Returns the engine report as JSON text.
-fn execute(library: &Path, job: &Job, callback: Callback, cancel: Flag, pause: Flag) -> Result<String> {
+/// What a job may use besides the library.
+struct Context {
+    library: PathBuf,
+    store: Store,
+    ai: Arc<Ai>,
+    runtime: tokio::runtime::Handle,
+}
+
+/// Runs one job (blocking). Returns its report as JSON text.
+fn execute(context: &Context, job: &Job, callback: Callback, cancel: Flag, pause: Flag) -> Result<String> {
+    let library = context.library.as_path();
+    match job.kind {
+        JobKind::InstallModel => return crate::ai::install(&context.ai, &context.runtime, callback, cancel),
+        JobKind::Index => {
+            return crate::ai::index(library, &context.store, &context.ai, &context.runtime, callback, cancel, pause)
+        }
+        _ => {}
+    }
     let options = SorterOptions {
         callback,
         cancel: cancel.clone(),
@@ -264,6 +288,7 @@ fn execute(library: &Path, job: &Job, callback: Callback, cancel: Flag, pause: F
         JobKind::Simulate => sorter.simulate(source.ok_or_else(|| anyhow!("missing source"))?)?,
         JobKind::Verify => sorter.verify(false)?,
         JobKind::Scan => sorter.scan_library()?,
+        JobKind::InstallModel | JobKind::Index => unreachable!("handled above"),
     };
     drop(sorter);
     if job.kind != JobKind::Simulate {
