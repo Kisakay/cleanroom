@@ -40,6 +40,8 @@ pub struct Ai {
     embedder: Mutex<Option<Box<dyn Embed>>>,
     vectors: RwLock<Option<Vectors>>,
     classes: RwLock<Option<Classes>>,
+    /// Face detection and recognition (same models folder and thread budget).
+    pub faces: crate::faces::FaceFinder,
 }
 
 impl Ai {
@@ -50,6 +52,7 @@ impl Ai {
             embedder: Mutex::new(None),
             vectors: RwLock::new(None),
             classes: RwLock::new(None),
+            faces: Default::default(),
         }
     }
 

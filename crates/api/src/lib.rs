@@ -125,6 +125,10 @@ pub enum JobKind {
     InstallModel,
     /// Compute the AI search vectors of photos that have none yet.
     Index,
+    /// Download the face detection and recognition models (checked by SHA-256).
+    InstallFaceModels,
+    /// Find faces in photos not scanned yet and group them into people.
+    Faces,
 }
 
 /// `POST /api/v1/jobs`
@@ -188,11 +192,22 @@ impl JobKind {
             JobKind::Scan => "scan",
             JobKind::InstallModel => "install_model",
             JobKind::Index => "index",
+            JobKind::InstallFaceModels => "install_face_models",
+            JobKind::Faces => "faces",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        [JobKind::Import, JobKind::Simulate, JobKind::Verify, JobKind::Scan, JobKind::InstallModel, JobKind::Index]
+        [
+            JobKind::Import,
+            JobKind::Simulate,
+            JobKind::Verify,
+            JobKind::Scan,
+            JobKind::InstallModel,
+            JobKind::Index,
+            JobKind::InstallFaceModels,
+            JobKind::Faces,
+        ]
             .into_iter().find(|kind| kind.as_str() == value)
     }
 }
@@ -679,4 +694,45 @@ pub struct LabelCount {
     pub id: String,
     pub name: String,
     pub count: i64,
+}
+
+// --------------------------------------------------------------------------- people
+
+/// Someone whose face appears in the library (`GET /api/v1/people`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    pub id: i64,
+    /// Given by a user; unnamed people are shown by their face only.
+    pub name: Option<String>,
+    pub faces: i64,
+    pub photos: i64,
+    /// Face shown for this person (`GET /api/v1/faces/{id}/thumbnail`).
+    pub cover_face: Option<i64>,
+    pub hidden: bool,
+}
+
+/// `PATCH /api/v1/people/{id}`
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePerson {
+    pub name: Option<String>,
+    pub hidden: Option<bool>,
+}
+
+/// `POST /api/v1/people/{id}/merge`: the same person seen as two.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergePeople {
+    pub into: i64,
+}
+
+/// `GET /api/v1/faces`: the face models and how much of the library they have seen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FaceStatus {
+    pub available: bool,
+    pub installed: bool,
+    pub label: String,
+    pub licence: String,
+    pub size: u64,
+    pub scanned: i64,
+    pub images: i64,
+    pub people: i64,
 }

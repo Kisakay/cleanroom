@@ -13,7 +13,12 @@ use image::{Rgb, RgbImage};
 use ort::session::Session;
 use ort::value::Tensor;
 
-use crate::{normalise, ModelFile, ModelSpec};
+use crate::{normalise, FindFaces, FoundFace, ModelFile, ModelSpec};
+
+/// Faces smaller than this, in pixels of the picture given, are too small to recognise.
+pub const MIN_FACE: f32 = 40.0;
+/// Detection score kept (OpenCV's default).
+pub const MIN_SCORE: f32 = 0.9;
 
 /// Cosine similarity from which OpenCV considers two SFace vectors the same person.
 pub const SAME_PERSON: f32 = 0.363;
@@ -208,6 +213,28 @@ impl FaceModels {
                 Ok(normalise(flat.to_vec()))
             })
             .collect()
+    }
+}
+
+impl FindFaces for FaceModels {
+    fn model(&self) -> &str {
+        FACE_MODELS.id
+    }
+
+    fn faces(&mut self, picture: &RgbImage) -> Result<Vec<FoundFace>> {
+        let (w, h) = (picture.width() as f32, picture.height() as f32);
+        let found: Vec<Face> =
+            self.detect(picture, MIN_SCORE)?.into_iter().filter(|f| f.area[2].min(f.area[3]) >= MIN_FACE).collect();
+        let vectors = self.embed(picture, &found)?;
+        Ok(found
+            .into_iter()
+            .zip(vectors)
+            .map(|(face, vector)| FoundFace {
+                area: [face.area[0] / w, face.area[1] / h, face.area[2] / w, face.area[3] / h],
+                score: face.score,
+                vector,
+            })
+            .collect())
     }
 }
 

@@ -255,7 +255,7 @@ fn validate(request: &JobRequest) -> Result<(), String> {
             // The engine itself refuses sources inside dedup, duplicates or .cleanroom.
             Ok(())
         }
-        JobKind::Verify | JobKind::InstallModel | JobKind::Index => Ok(()),
+        JobKind::Verify | JobKind::InstallModel | JobKind::Index | JobKind::InstallFaceModels | JobKind::Faces => Ok(()),
         JobKind::Scan if request.sensitivity.as_deref() == Some("exact") => {
             Err("Searching for near-duplicates needs normal or large sensitivity".into())
         }
@@ -279,6 +279,10 @@ fn execute(context: &Context, job: &Job, callback: Callback, cancel: Flag, pause
         JobKind::Index => {
             return crate::ai::index(library, &context.store, &context.ai, &context.runtime, callback, cancel, pause)
         }
+        JobKind::InstallFaceModels => return crate::faces::install(&context.ai, &context.runtime, callback, cancel),
+        JobKind::Faces => {
+            return crate::faces::scan(library, &context.store, &context.ai, &context.runtime, callback, cancel, pause)
+        }
         _ => {}
     }
     let options = SorterOptions {
@@ -296,7 +300,9 @@ fn execute(context: &Context, job: &Job, callback: Callback, cancel: Flag, pause
         JobKind::Simulate => sorter.simulate(source.ok_or_else(|| anyhow!("missing source"))?)?,
         JobKind::Verify => sorter.verify(false)?,
         JobKind::Scan => sorter.scan_library()?,
-        JobKind::InstallModel | JobKind::Index => unreachable!("handled above"),
+        JobKind::InstallModel | JobKind::Index | JobKind::InstallFaceModels | JobKind::Faces => {
+            unreachable!("handled above")
+        }
     };
     drop(sorter);
     if job.kind != JobKind::Simulate {

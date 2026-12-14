@@ -33,6 +33,22 @@ pub trait Embed: Send {
     fn text(&mut self, text: &str) -> Result<Vec<f32>>;
 }
 
+/// A face found in a picture: where (relative to the picture, 0 to 1), how sure, and its unit vector.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundFace {
+    /// x, y, width, height.
+    pub area: [f32; 4],
+    pub score: f32,
+    pub vector: Vec<f32>,
+}
+
+/// Finds faces worth recognising in a picture and describes each one.
+pub trait FindFaces: Send {
+    /// Identifier of the models: vectors of different models are never compared.
+    fn model(&self) -> &str;
+    fn faces(&mut self, picture: &RgbImage) -> Result<Vec<FoundFace>>;
+}
+
 // --------------------------------------------------------------------------- vectors
 
 pub fn normalise(mut vector: Vec<f32>) -> Vec<f32> {

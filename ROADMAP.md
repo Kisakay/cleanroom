@@ -260,8 +260,12 @@ Catalogue changes: `embeddings(sha, model, vector BLOB, created)`, `labels(sha, 
 Progress on `next`: models chosen and measured. YuNet (MIT) detects faces and their landmarks, SFace (Apache 2.0)
 recognises them; InsightFace's models are excluded by their non-commercial licence. `cleanroom-ai` detects, aligns
 and embeds faces (8 ms per photo after decoding), and on a real library a face matched itself at another size 98 %
-of the time while photos taken years apart matched 7.6 % of the time (details in `dev/ai-spike`). Remaining: storing
-faces and grouping them into people, naming and merging people, a people filter, and the dashboard pages.
+of the time while photos taken years apart matched 7.6 % of the time (details in `dev/ai-spike`). The server stores
+faces (relative area, vector) in `faces`, `people` and `face_scans` (SQLite and PostgreSQL): an administrator installs
+the face models (39 MB), a faces job scans photos decoded from the originals and attaches each face to the closest
+person or a new one; people can be named, merged and hidden, and an administrator can erase every face and person
+at once (audited). The web dashboard has a People page and a Faces card. Remaining: checking the grouping on real
+photos, a person filter in search and smart albums, unknown-face review, and faces in the desktop app.
 
 Group the people in your library, name them, and use them everywhere: filters, smart albums, search.
 

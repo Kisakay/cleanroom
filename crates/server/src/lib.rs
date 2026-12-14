@@ -5,6 +5,7 @@
 
 pub mod ai;
 pub mod albums;
+pub mod faces;
 pub mod auth;
 pub mod library;
 pub mod jobs;
@@ -101,6 +102,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/similar", get(ai::similar))
         .route("/api/v1/labels", get(ai::labels))
         .route("/api/v1/labels/{id}", get(ai::label))
+        .route("/api/v1/faces", get(faces::status).delete(faces::erase))
+        .route("/api/v1/faces/{id}/thumbnail", get(faces::thumbnail))
+        .route("/api/v1/people", get(faces::people))
+        .route("/api/v1/people/{id}", axum::routing::patch(faces::update))
+        .route("/api/v1/people/{id}/photos", get(faces::photos))
+        .route("/api/v1/people/{id}/merge", post(faces::merge))
         .route("/api/v1/duplicates", get(library::duplicates))
         .route("/api/v1/duplicates/{id}", post(library::resolve))
         .route("/api/v1/jobs", get(list_jobs).post(submit_job))
@@ -299,8 +306,8 @@ async fn submit_job(State(state): State<Arc<AppState>>, caller: Caller, Json(req
                     -> Result<(StatusCode, Json<Job>), Failure> {
     caller.require(match request.kind {
         JobKind::Import | JobKind::Simulate => Scope::Upload,
-        JobKind::Verify | JobKind::Scan | JobKind::Index => Scope::Organise,
-        JobKind::InstallModel => Scope::Admin,
+        JobKind::Verify | JobKind::Scan | JobKind::Index | JobKind::Faces => Scope::Organise,
+        JobKind::InstallModel | JobKind::InstallFaceModels => Scope::Admin,
     })?;
     let job = state.jobs.submit(request).await.map_err(|message| Failure(StatusCode::BAD_REQUEST, message))?;
     Ok((StatusCode::ACCEPTED, Json(job)))

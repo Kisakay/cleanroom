@@ -9,6 +9,7 @@ pub mod albums;
 pub mod auth;
 pub mod embeddings;
 pub mod events;
+pub mod people;
 
 use std::path::Path;
 use std::str::FromStr;
