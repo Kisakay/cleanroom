@@ -20,6 +20,8 @@ pub struct SidebarData {
     pub counts: CollectionCounts,
     pub tags: Vec<(String, i64)>,
     pub albums: Vec<(i64, String, i64)>,
+    /// Saved searches: shown, but nothing is added to them by hand.
+    pub smart_albums: Vec<(i64, String, i64)>,
     pub periods: Vec<(String, i64)>,
     pub cameras: Vec<String>,
 }
@@ -66,6 +68,7 @@ impl Loader {
                         }),
                         tags: catalog.all_tags().unwrap_or_default(),
                         albums: catalog.albums().unwrap_or_default(),
+                        smart_albums: catalog.smart_albums().unwrap_or_default(),
                         periods: catalog.periods().unwrap_or_default(),
                         cameras: catalog.cameras().unwrap_or_default(),
                     };

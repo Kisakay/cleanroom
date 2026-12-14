@@ -182,7 +182,10 @@ its thumbnails and nothing else). The web dashboard has its albums pages and the
 where a few hours separate two photos more than 200 km apart), stays longer than 16 days are cut at their widest
 gap, and groups of 12 photos or more are offered on the Albums page to accept (under the proposed date name or
 another) or ignore; a decision is remembered. Albums without a chosen cover show their best-rated, then oldest
-photo. Remaining: albums in the desktop app.
+photo. The desktop app reads the same albums: smart albums appear in its sidebar with their current size and
+content, every album opens in its own order, and adding to or removing an album keeps working on catalogues the
+server has upgraded. Remaining: creating smart albums, choosing covers and accepting event suggestions from the
+desktop app itself (today from the web dashboard or the API).
 
 What exists today: albums with a name and a set of photos.
 

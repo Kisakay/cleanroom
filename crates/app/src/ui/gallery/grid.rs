@@ -102,7 +102,8 @@ impl Gallery {
         let mut events = GridEvents::default();
         let Gallery { items, thumbs, selected, layout, library, albums, collection, thumb_width, .. } = self;
         let Some(library) = library.as_deref() else { return };
-        let in_album = matches!(collection, Collection::Album(_));
+        // A smart album follows its search: nothing is removed from it by hand.
+        let in_album = matches!(collection, Collection::Album(id) if albums.iter().any(|(album, _, _)| album == id));
         let output = scroll.show_viewport(ui, |ui, viewport| {
             ui.set_height(layout.height.max(1.0));
             ui.set_width(width);

@@ -534,8 +534,28 @@ impl Catalog {
         }
         let mut join = "";
         if let Some(album) = q.album {
-            join = "JOIN album_items a ON a.path = m.path AND a.album_id = ?";
-            values.insert(0, V::Integer(album));
+            if let Some((smart, smart_values)) = self.smart_clauses(album) {
+                clauses.extend(smart);
+                values.extend(smart_values);
+            } else {
+                join = "JOIN album_items a ON a.path = m.path AND a.album_id = ?";
+                values.insert(0, V::Integer(album));
+            }
+            // The album's own order, when it has one (set from the web dashboard or the API).
+            if !q.big && !q.recent && self.has_column("albums", "sort") {
+                let sort: Option<String> = self.db
+                    .query_row("SELECT sort FROM albums WHERE id = ?", [album], |r| r.get(0))
+                    .ok();
+                order = match sort.as_deref() {
+                    Some("date_desc") => "m.date IS NULL, m.taken DESC, m.path DESC",
+                    Some("name") => "m.path ASC",
+                    Some("manual") if !join.is_empty() && self.has_column("album_items", "position") => {
+                        "a.position IS NULL, a.position, m.date IS NULL, m.taken ASC, m.path ASC"
+                    }
+                    Some(_) => "m.date IS NULL, m.taken ASC, m.path ASC",
+                    None => order,
+                };
+            }
         }
         let select = MEDIA_COLUMNS.iter().map(|c| format!("m.{c}")).collect::<Vec<_>>().join(", ");
         let filter = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
@@ -627,13 +647,95 @@ impl Catalog {
             .is_some_and(|v| v != 0)
     }
 
+    /// Whether a column exists: albums gained columns when a Cleanroom server first opened the catalogue (kind,
+    /// rules, sort, cover...), and the desktop keeps working on catalogues without them.
+    fn has_column(&self, table: &str, column: &str) -> bool {
+        self.db
+            .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?"))
+            .and_then(|mut statement| statement.exists([column]))
+            .unwrap_or(false)
+    }
+
+    fn has_table(&self, table: &str) -> bool {
+        self.db
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", [table], |r| r.get::<_, i64>(0))
+            .is_ok_and(|n| n > 0)
+    }
+
+    /// The saved search of a smart album, as WHERE clauses with their values; `None` for other albums.
+    fn smart_clauses(&self, album: i64) -> Option<(Vec<String>, Vec<rusqlite::types::Value>)> {
+        use rusqlite::types::Value as V;
+        if !self.has_column("albums", "rules") {
+            return None;
+        }
+        let (kind, rules): (String, Option<String>) = self
+            .db
+            .query_row("SELECT kind, rules FROM albums WHERE id = ?", [album], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ok()?;
+        if kind != "smart" {
+            return None;
+        }
+        let rules: serde_json::Value = rules.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
+        let (mut clauses, mut values) = (Vec::new(), Vec::new());
+        if let Some(kind) = rules["kind"].as_str() {
+            clauses.push("m.kind = ?".to_string());
+            values.push(V::Text(kind.to_string()));
+        }
+        if let Some(rating) = rules["min_rating"].as_i64() {
+            clauses.push("IFNULL(m.rating, 0) >= ?".to_string());
+            values.push(V::Integer(rating));
+        }
+        match rules["favorite"].as_bool() {
+            Some(true) => clauses.push("m.favorite <> 0".to_string()),
+            Some(false) => clauses.push("m.favorite = 0".to_string()),
+            None => {}
+        }
+        if let Some(camera) = rules["camera"].as_str() {
+            clauses.push("m.camera = ?".to_string());
+            values.push(V::Text(camera.to_string()));
+        }
+        if let Some(tag) = rules["tag"].as_str() {
+            clauses.push("m.tags LIKE ?".to_string());
+            values.push(V::Text(format!("%,{},%", tag.trim().to_lowercase())));
+        }
+        if let Some(period) = rules["period"].as_str() {
+            clauses.push("m.date LIKE ?".to_string());
+            values.push(V::Text(format!("{}%", period.trim())));
+        }
+        Some((clauses, values))
+    }
+
+    /// Albums photos can be added to (manual and event albums), by name, with their size.
     pub fn albums(&self) -> Result<Vec<(i64, String, i64)>> {
+        let only_manual = if self.has_column("albums", "kind") { "WHERE a.kind <> 'smart'" } else { "" };
         Ok(self
             .db
-            .prepare("SELECT a.id, a.name, COUNT(i.path) FROM albums a LEFT JOIN album_items i ON i.album_id = a.id
-                      GROUP BY a.id ORDER BY a.name COLLATE NOCASE")?
+            .prepare(&format!("SELECT a.id, a.name, COUNT(i.path) FROM albums a LEFT JOIN album_items i ON i.album_id = a.id
+                               {only_manual} GROUP BY a.id ORDER BY a.name COLLATE NOCASE"))?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Smart albums (saved searches, made from the web dashboard or the API), by name, with their current size.
+    pub fn smart_albums(&self) -> Result<Vec<(i64, String, i64)>> {
+        if !self.has_column("albums", "kind") {
+            return Ok(Vec::new());
+        }
+        let albums: Vec<(i64, String)> = self
+            .db
+            .prepare("SELECT id, name FROM albums WHERE kind = 'smart' ORDER BY name COLLATE NOCASE")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        albums
+            .into_iter()
+            .map(|(id, name)| {
+                let (clauses, values) = self.smart_clauses(id).unwrap_or_default();
+                let filter = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
+                let count = self.db.query_row(&format!("SELECT COUNT(*) FROM media m {filter}"),
+                                              params_from_iter(values.iter()), |r| r.get(0))?;
+                Ok((id, name, count))
+            })
+            .collect()
     }
 
     pub fn create_album(&self, name: &str) -> Result<i64> {
@@ -653,6 +755,12 @@ impl Catalog {
     /// Deletes the album only: the photos stay in the library.
     pub fn delete_album(&self, album: i64) -> Result<()> {
         self.db.execute("DELETE FROM album_items WHERE album_id=?", [album])?;
+        if self.has_table("shares") {
+            self.db.execute("DELETE FROM shares WHERE album_id=?", [album])?;
+        }
+        if self.has_column("albums", "parent_id") {
+            self.db.execute("UPDATE albums SET parent_id = NULL WHERE parent_id=?", [album])?;
+        }
         self.db.execute("DELETE FROM albums WHERE id=?", [album])?;
         Ok(())
     }
@@ -660,7 +768,8 @@ impl Catalog {
     pub fn add_to_album<S: AsRef<str>>(&self, album: i64, paths: &[S]) -> Result<()> {
         let transaction = self.db.unchecked_transaction()?;
         for path in paths {
-            transaction.execute("INSERT OR IGNORE INTO album_items VALUES(?,?)", params![album, path.as_ref()])?;
+            transaction.execute("INSERT OR IGNORE INTO album_items(album_id, path) VALUES(?, ?)",
+                                params![album, path.as_ref()])?;
         }
         transaction.commit()?;
         Ok(())

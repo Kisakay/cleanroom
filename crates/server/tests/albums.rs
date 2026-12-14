@@ -236,3 +236,35 @@ async fn events_are_suggested_then_accepted_or_ignored_once() {
                                    Some(json!({"paths": ["dedup/2023/05/party0.jpg"]}))).await;
     assert_eq!(album.unwrap().count, 11);
 }
+
+/// The desktop app reads the same catalogue with the engine: after the server added its album columns, adding to an
+/// album, smart albums, album order and removal must keep working there.
+#[tokio::test]
+async fn the_desktop_engine_understands_server_albums() {
+    use cleanroom_core::catalog::{Catalog, Query};
+    let (env, router, token) = library().await;
+    let t = Some(token.as_str());
+    let (_, smart) = json::<Album>(&router, "POST", "/api/v1/albums", t,
+                                   Some(json!({"name": "Recent", "rules": {"period": "202"}}))).await;
+    let smart = smart.unwrap();
+    let (_, manual) = json::<Album>(&router, "POST", "/api/v1/albums", t, Some(json!({"name": "Picks"}))).await;
+    let manual = manual.unwrap();
+    json::<Album>(&router, "PATCH", &format!("/api/v1/albums/{}", manual.id), t, Some(json!({"sort": "date_desc"}))).await;
+    json::<Share>(&router, "POST", &format!("/api/v1/albums/{}/shares", manual.id), t, Some(json!({"days": 3}))).await;
+
+    let catalog = Catalog::open(&env.library).unwrap();
+    catalog.add_to_album(manual.id, &[A, C]).expect("adding works on a catalogue with album positions");
+    let paths = |items: Vec<cleanroom_core::catalog::MediaItem>| items.into_iter().map(|m| m.path).collect::<Vec<_>>();
+    assert_eq!(paths(catalog.query(&Query { album: Some(manual.id), ..Query::default() }).unwrap()), [C, A],
+               "the album's own order (newest first)");
+    assert_eq!(paths(catalog.query(&Query { album: Some(smart.id), oldest_first: true, ..Query::default() }).unwrap()),
+               [A, B, C], "a smart album shows what its search finds");
+    assert_eq!(catalog.albums().unwrap(), [(manual.id, "Picks".to_string(), 2)], "smart albums take no photos by hand");
+    assert_eq!(catalog.smart_albums().unwrap(), [(smart.id, "Recent".to_string(), 3)]);
+
+    catalog.delete_album(manual.id).unwrap();
+    let (_, list) = json::<Vec<Album>>(&router, "GET", "/api/v1/albums", t, None).await;
+    assert_eq!(list.unwrap().len(), 1);
+    assert_eq!(send(&router, "GET", &format!("/api/v1/albums/{}/shares", manual.id), t, None).await.2, b"[]",
+               "its share links went with it");
+}

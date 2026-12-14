@@ -340,7 +340,7 @@ impl Gallery {
     }
 
     fn apply_sidebar(&mut self, data: SidebarData) {
-        let SidebarData { counts, tags, albums, periods, cameras } = data;
+        let SidebarData { counts, tags, albums, smart_albums, periods, cameras } = data;
         let mut entries = vec![
             SidebarEntry::new("All photos".into(), None, Collection::All),
             SidebarEntry::new("★  Favorites".into(), None, Collection::Favorites),
@@ -369,10 +369,13 @@ impl Gallery {
             }
         }
         self.albums = albums;
-        if !self.albums.is_empty() {
+        if !self.albums.is_empty() || !smart_albums.is_empty() {
             entries.push(SidebarEntry::header("ALBUMS"));
             for (album, name, count) in &self.albums {
                 entries.push(SidebarEntry::new(format!("▤  {name}  ({count})"), None, Collection::Album(*album)));
+            }
+            for (album, name, count) in &smart_albums {
+                entries.push(SidebarEntry::new(format!("✦  {name}  ({count})"), None, Collection::Album(*album)));
             }
         }
         if !periods.is_empty() {
