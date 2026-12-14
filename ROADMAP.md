@@ -71,8 +71,19 @@ Cleanroom runs as a **server** (`cleanroomd`) that owns the library. Clients tal
 
 - **Local-only by default**: listens on `127.0.0.1`. Network access is an explicit setting, and requires TLS
   (built in with a provided certificate, or behind a reverse proxy, documented for Caddy and nginx).
-- **Accounts**: the first run creates the owner account. Passwords are hashed with Argon2id. Optional TOTP
-  two-factor authentication with recovery codes.
+- **Accounts**: the first run creates the owner account. Passwords are hashed with **Argon2id** (memory-hard
+  parameters tuned on the server at setup). **TOTP** two-factor authentication is **opt-in** per account, with
+  recovery codes.
+- **Post-quantum device keys (FIPS 205, SLH-DSA)**: when a device is enrolled (after a password and, if enabled,
+  TOTP sign-in), it generates an SLH-DSA key pair, keeps the private key in the system keyring and registers the
+  public key. Later sign-ins are a challenge-response: the server sends a nonce, the device signs it, the server
+  verifies the signature and issues a short-lived session token. SLH-DSA signatures are large (several KB) and
+  signing is slower than classical schemes, so they are used at sign-in and token renewal only, never on every
+  request. The parameter set (small signatures `128s` or fast signing `128f`) is chosen in a spike.
+- **Server identity**: the server has its own SLH-DSA key. Clients pin its public key at first connection, in
+  addition to the TLS certificate, and the server signs share links and audit-log checkpoints with it.
+- **Transport**: TLS through `rustls`, with the hybrid post-quantum key exchange (X25519 + ML-KEM-768, FIPS 203)
+  enabled where both sides support it.
 - **Per-device credentials**: every client (desktop app, CLI, browser, phone) gets its own token, named after the
   device, with an expiry date and a last-used time. The owner sees all sessions and devices in the dashboard and
   revokes any of them in one click.
@@ -115,7 +126,10 @@ The server works with either database.
 
 ### Web dashboard
 
-- A responsive single-page app served by the server itself, with no separate install. It covers the gallery,
+- Written in **Rust, compiled to WebAssembly** (Leptos or Dioxus, settled in a spike), served by the server itself,
+  with no separate install. A shared `cleanroom-api` crate holds the request and response types, so the server, the
+  web front-end, the desktop client and the CLI use the exact same definitions.
+- A responsive single-page app. It covers the gallery,
   viewer, search, albums, import with live progress, duplicate review, storage and tools.
 - A **dashboard** home page: library size and growth, recent imports, running and queued jobs with live progress,
   duplicates waiting for review, disk space, last backup and integrity check, connected devices and active sessions.
@@ -126,8 +140,9 @@ The server works with either database.
 
 ### Desktop app
 
-- **Decision needed** (see below): either the egui app becomes a client of the local server, or the desktop app
-  becomes a small shell (tray, device detection, server) that opens the web interface in a native window.
+- The desktop app stays a **native Rust application** and becomes a client of the server (local or remote) through
+  the `cleanroom-api` crate. It keeps what a browser cannot do: tray icon, device detection, start at login, and
+  running the local server. Whether it stays on egui or moves to GPUI is an open question (see below).
 
 Done when: a library can be fully browsed and managed from a browser on another device, the desktop app and the CLI
 connect to a remote chosen by name with a scoped device token, and the full test suite passes on SQLite and
@@ -217,13 +232,26 @@ Catalogue changes: `faces(id, sha, box, landmarks, quality, embedding BLOB, pers
 
 ---
 
-## Decisions needed
+## Decisions
+
+Decided:
+
+| Topic | Decision |
+|---|---|
+| Desktop app | Stays a native Rust app, client of the server, with tray, devices and the local server |
+| Web front-end | Rust compiled to WebAssembly, types shared with the server through `cleanroom-api` |
+| Passwords | Argon2id |
+| Device and server authentication | SLH-DSA (FIPS 205) challenge-response, short-lived session tokens |
+| Two-factor authentication | TOTP, opt-in |
+| AI runtime | Chosen on measured trade-offs (see the AI spike) |
+
+Still open:
 
 | Question | Options | Leaning |
 |---|---|---|
-| Desktop UI once the server exists | Keep egui as a server client, or a native shell around the web UI | Web UI everywhere, so features are built once |
-| Web front-end stack | Plain TypeScript + a small library, Svelte, or Leptos (Rust/WASM) | Decide in a spike: bundle size, build simplicity, contributor friendliness |
-| AI runtime | ONNX Runtime (`ort`, fast and GPU-ready) or pure Rust (`candle`/`tract`, no native library) | Spike both on a 10,000-photo library |
+| Desktop UI toolkit | Keep egui (current code) or move to GPUI | To confirm |
+| Rust web framework | Leptos or Dioxus | Spike: bundle size, gallery scroll speed, server-side rendering, ecosystem |
+| SLH-DSA parameter set | `128s` (smaller signatures, slower signing) or `128f` (faster signing, larger signatures) | Measure sign-in time on a low-end phone and a desktop |
 | Multi-user | One owner only, or several accounts sharing a library | Owner plus scoped device tokens first; roles next |
 | Database access | `sqlx` for both databases, or `rusqlite` kept for SQLite plus a separate PostgreSQL layer | `sqlx`, one query set, tested on both |
 | Server framework | `axum` or `actix-web` | `axum` (tokio, tower middleware for auth and rate limits) |
@@ -236,12 +264,16 @@ Short experiments, each ending with a written result in this file:
 
 1. **Server skeleton**: axum + SSE serving thumbnails and a paged media list from an existing library; measure
    gallery scroll performance in a browser on a 20,000-photo library.
-2. **AI search**: index 10,000 photos with a CLIP-family model on CPU; measure time per photo, memory and search
-   quality on 20 typed queries.
-3. **PostgreSQL**: port the catalogue queries to `sqlx`, run the current test suite against PostgreSQL, and copy a real
+2. **AI runtime and search**: index the same 10,000 photos with the same CLIP-family model through ONNX Runtime
+   (`ort`) and through a pure-Rust runtime (`candle`, `tract`). Compare, on CPU and, where available, GPU: photos per
+   second, peak memory, binary and download size, cold-start time, platform support (Windows, Linux, NixOS), how
+   models are packaged, and search quality on 20 typed queries. The runtime is chosen from these numbers.
+3. **Authentication**: Argon2id parameters, SLH-DSA sign and verify times for `128s` and `128f` on a desktop and a
+   phone (WebAssembly), the maturity of the Rust implementations, and the hybrid ML-KEM TLS handshake in `rustls`.
+4. **PostgreSQL**: port the catalogue queries to `sqlx`, run the current test suite against PostgreSQL, and copy a real
    library catalogue (about 70,000 import records) from SQLite and back; measure query speed for the gallery and
    import paths.
-4. **Faces**: detection + embedding + clustering on a family library; measure the precision of the clusters and the
+5. **Faces**: detection + embedding + clustering on a family library; measure the precision of the clusters and the
    time per photo.
 
 ---
