@@ -6,7 +6,10 @@
 
 use std::collections::HashMap;
 
-use cleanroom_api::{ApiError, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress};
+use cleanroom_api::{
+    Album, ApiError, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
+    SharedAlbum,
+};
 use gloo_net::http::{Request, Response};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -64,10 +67,16 @@ fn gigabytes(bytes: i64) -> String {
 enum Page {
     Dashboard,
     Gallery,
+    Albums,
 }
 
 #[component]
 fn App() -> impl IntoView {
+    // A share link (/s/<token>) opens the public view of one album, without signing in.
+    let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
+    if let Some(token) = path.strip_prefix("/s/").filter(|t| !t.is_empty()) {
+        return view! { <SharedView token=token.to_string() /> }.into_any();
+    }
     let me = RwSignal::new(None::<Me>);
     let checked = RwSignal::new(false);
     spawn_local(async move {
@@ -83,6 +92,7 @@ fn App() -> impl IntoView {
             </Show>
         </Show>
     }
+    .into_any()
 }
 
 #[component]
@@ -152,7 +162,7 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
     view! {
         <header>
             <div class="brand">"clean"<span>"room"</span></div>
-            <nav>{tab(Page::Dashboard, "Dashboard")}{tab(Page::Gallery, "Gallery")}</nav>
+            <nav>{tab(Page::Dashboard, "Dashboard")}{tab(Page::Gallery, "Gallery")}{tab(Page::Albums, "Albums")}</nav>
             <span class="muted">{move || me.get().map(|m| m.user.username).unwrap_or_default()}</span>
             <button class="secondary" on:click=sign_out>"Sign out"</button>
         </header>
@@ -160,6 +170,7 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
             {move || match page.get() {
                 Page::Dashboard => view! { <Dashboard /> }.into_any(),
                 Page::Gallery => view! { <Gallery /> }.into_any(),
+                Page::Albums => view! { <Albums /> }.into_any(),
             }}
         </main>
     }
@@ -336,4 +347,240 @@ fn query_encode(value: &str) -> String {
         b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
         _ => format!("%{b:02X}"),
     }).collect()
+}
+
+// --------------------------------------------------------------------------- albums
+
+#[component]
+fn Albums() -> impl IntoView {
+    let albums = RwSignal::new(Vec::<Album>::new());
+    let order = RwSignal::new("name".to_string());
+    let open = RwSignal::new(None::<Album>);
+    let error = RwSignal::new(None::<String>);
+    let (name, set_name) = signal(String::new());
+    let load = move || {
+        let order = order.get_untracked();
+        spawn_local(async move {
+            match get::<Vec<Album>>(&format!("/api/v1/albums?order={order}")).await {
+                Ok(list) => albums.set(list),
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
+    load();
+    let create = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let body = serde_json::json!({"name": name.get_untracked()});
+        spawn_local(async move {
+            match post::<_, Album>("/api/v1/albums", &body).await {
+                Ok(_) => {
+                    set_name.set(String::new());
+                    load();
+                }
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
+    view! {
+        <Show when=move || open.get().is_none() fallback=move || view! {
+            <AlbumView album=open.get().unwrap() back=move || { open.set(None); load(); } />
+        }>
+            <h1>"Albums"</h1>
+            <form class="card row" on:submit=create>
+                <div>
+                    <label for="album-name">"New album"</label>
+                    <input id="album-name" required prop:value=name on:input=move |ev| set_name.set(event_target_value(&ev)) />
+                </div>
+                <button type="submit">"Create"</button>
+                <div style="flex:0;min-width:180px">
+                    <label for="album-order">"Order"</label>
+                    <select id="album-order" on:change=move |ev| { order.set(event_target_value(&ev)); load(); }>
+                        <option value="name">"Name"</option>
+                        <option value="newest">"Newest"</option>
+                        <option value="oldest">"Oldest"</option>
+                        <option value="count">"Largest"</option>
+                        <option value="manual">"Manual"</option>
+                    </select>
+                </div>
+            </form>
+            {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+            <div class="grid" style="margin-top:1rem">
+                {move || albums.get().into_iter().map(|album| {
+                    let cover = album.cover.clone().map(|c| format!("/api/v1/thumbnail?path={}", query_encode(&c)));
+                    let label = format!("{} · {}", album.count, if album.kind == "smart" { "smart" } else { "items" });
+                    let chosen = album.clone();
+                    view! {
+                        <figure style="cursor:pointer" on:click=move |_| open.set(Some(chosen.clone()))>
+                            {match cover {
+                                Some(src) => view! { <img src=src alt="" loading="lazy" /> }.into_any(),
+                                None => view! { <div style="aspect-ratio:4/3;background:var(--line)"></div> }.into_any(),
+                            }}
+                            <figcaption><strong>{album.name.clone()}</strong>" "<span class="muted">{label}</span></figcaption>
+                        </figure>
+                    }
+                }).collect_view()}
+            </div>
+        </Show>
+    }
+}
+
+#[component]
+fn AlbumView(album: Album, back: impl Fn() + Clone + Send + Sync + 'static) -> impl IntoView {
+    let id = album.id;
+    let items = RwSignal::new(Vec::<MediaItem>::new());
+    let link = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<String>);
+    spawn_local(async move {
+        match get::<MediaPage>(&format!("/api/v1/albums/{id}/items?limit=1000")).await {
+            Ok(page) => items.set(page.items),
+            Err(message) => error.set(Some(message)),
+        }
+    });
+    let (days, set_days) = signal("7".to_string());
+    let (password, set_password) = signal(String::new());
+    let share = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let days: i64 = days.get_untracked().parse().unwrap_or(7);
+        let password = Some(password.get_untracked()).filter(|p| !p.is_empty());
+        spawn_local(async move {
+            match post::<_, Share>(&format!("/api/v1/albums/{id}/shares"), &serde_json::json!({"days": days, "password": password})).await {
+                Ok(share) => {
+                    let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
+                    link.set(share.token.map(|t| format!("{origin}/s/{t}")));
+                }
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
+    view! {
+        <p><button class="secondary" on:click=move |_| back()>"← Albums"</button></p>
+        <h1>{album.name.clone()} " " <span class="muted">{format!("({})", album.count)}</span></h1>
+        <form class="card row" on:submit=share>
+            <div style="flex:0;min-width:120px">
+                <label for="share-days">"Share for (days)"</label>
+                <input id="share-days" type="number" min="1" max="365" prop:value=days on:input=move |ev| set_days.set(event_target_value(&ev)) />
+            </div>
+            <div>
+                <label for="share-password">"Password (optional)"</label>
+                <input id="share-password" type="password" autocomplete="new-password" prop:value=password
+                       on:input=move |ev| set_password.set(event_target_value(&ev)) />
+            </div>
+            <button type="submit">"Create share link"</button>
+        </form>
+        {move || link.get().map(|url| view! {
+            <p class="card">"Share link (shown once): " <a href=url.clone()>{url.clone()}</a></p>
+        })}
+        {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+        <div class="grid" style="margin-top:1rem">
+            {move || items.get().into_iter().map(|item| view! {
+                <figure>
+                    <img src=format!("/api/v1/thumbnail?path={}", query_encode(&item.path)) alt="" loading="lazy" />
+                    <figcaption>{item.date.clone().unwrap_or_else(|| "Unknown date".into())}</figcaption>
+                </figure>
+            }).collect_view()}
+        </div>
+    }
+}
+
+// --------------------------------------------------------------------------- public share view
+
+/// Thumbnail of a shared album as a blob: URL, fetched with the share password in a header (an <img> cannot send
+/// headers, and a password never goes into a URL).
+async fn shared_thumbnail(token: &str, path: &str, password: &str) -> Option<String> {
+    let url = format!("/api/v1/shared/{token}/thumbnail?path={}", query_encode(path));
+    let response = Request::get(&url).header("x-share-password", password).send().await.ok()?;
+    if !response.ok() {
+        return None;
+    }
+    let bytes = response.binary().await.ok()?;
+    let array = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes.as_slice()));
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type("image/jpeg");
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&array, &options).ok()?;
+    web_sys::Url::create_object_url_with_blob(&blob).ok()
+}
+
+#[component]
+fn SharedView(token: String) -> impl IntoView {
+    let album = RwSignal::new(None::<SharedAlbum>);
+    let images = RwSignal::new(Vec::<(String, String)>::new());
+    let need_password = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let (password, set_password) = signal(String::new());
+    let load = {
+        let token = token.clone();
+        move || {
+            let token = token.clone();
+            let secret = password.get_untracked();
+            spawn_local(async move {
+                let mut request = Request::get(&format!("/api/v1/shared/{token}"));
+                if !secret.is_empty() {
+                    request = request.header("x-share-password", &secret);
+                }
+                let response = match request.send().await {
+                    Ok(response) => response,
+                    Err(e) => return error.set(Some(e.to_string())),
+                };
+                if response.status() == 401 {
+                    let message = failure(response).await;
+                    need_password.set(true);
+                    if !secret.is_empty() {
+                        error.set(Some(message));
+                    }
+                    return;
+                }
+                if !response.ok() {
+                    return error.set(Some(failure(response).await));
+                }
+                let Ok(shared) = response.json::<SharedAlbum>().await else { return };
+                need_password.set(false);
+                error.set(None);
+                let paths: Vec<(String, String)> = shared.items.iter()
+                    .map(|m| (m.path.clone(), m.date.clone().unwrap_or_default())).collect();
+                album.set(Some(shared));
+                for (path, date) in paths {
+                    let src = if secret.is_empty() {
+                        Some(format!("/api/v1/shared/{token}/thumbnail?path={}", query_encode(&path)))
+                    } else {
+                        shared_thumbnail(&token, &path, &secret).await
+                    };
+                    if let Some(src) = src {
+                        images.update(|list| list.push((src, date)));
+                    }
+                }
+            });
+        }
+    };
+    load();
+    let submit = {
+        let load = load.clone();
+        move |event: leptos::ev::SubmitEvent| {
+            event.prevent_default();
+            load();
+        }
+    };
+    view! {
+        <header><div class="brand">"clean"<span>"room"</span></div></header>
+        <main>
+            <Show when=move || need_password.get()>
+                <form class="card login" on:submit=submit.clone()>
+                    <h1>"This album is protected"</h1>
+                    <label for="share-secret">"Password"</label>
+                    <input id="share-secret" type="password" required prop:value=password
+                           on:input=move |ev| set_password.set(event_target_value(&ev)) />
+                    <button type="submit">"Open"</button>
+                </form>
+            </Show>
+            {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+            {move || album.get().map(|shared| view! {
+                <h1>{shared.name.clone()}</h1>
+                <p class="muted">{format!("{} items · shared until {}", shared.items.len(), &shared.expires[..10.min(shared.expires.len())])}</p>
+            })}
+            <div class="grid">
+                {move || images.get().into_iter().map(|(src, date)| view! {
+                    <figure><img src=src alt="" /><figcaption>{date}</figcaption></figure>
+                }).collect_view()}
+            </div>
+        </main>
+    }
 }

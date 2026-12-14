@@ -144,6 +144,7 @@ dependencies = [
  "cleanroom-api",
  "console_error_panic_hook",
  "gloo-net",
+ "js-sys",
  "leptos",
  "send_wrapper",
  "serde",
