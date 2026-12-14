@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use cleanroom_api::{
-    AiStatus, Album, ApiError, AuditEntry, FaceStatus, LabelCount, Person, SearchResults, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
+    AiStatus, Album, ApiError, AuditEntry, FaceStatus, LabelCount, MediaDetails, Person, SearchResults, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
     SharedAlbum,
 };
 use gloo_net::http::{Request, Response};
@@ -171,6 +171,8 @@ fn Login(me: RwSignal<Option<Me>>) -> impl IntoView {
 #[component]
 fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
     let page = RwSignal::new(Page::Dashboard);
+    let viewer: ViewerState = RwSignal::new(None);
+    provide_context(viewer);
     let sign_out = move |_| {
         spawn_local(async move {
             let _ = post_empty("/api/v1/auth/logout").await;
@@ -202,6 +204,9 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
                 Page::Admin => view! { <Admin /> }.into_any(),
             }}
         </main>
+        <Show when=move || viewer.get().is_some()>
+            <Viewer />
+        </Show>
     }
 }
 
@@ -390,6 +395,7 @@ fn Dashboard() -> impl IntoView {
 
 #[component]
 fn Gallery() -> impl IntoView {
+    let viewer = use_viewer();
     let items = RwSignal::new(Vec::<MediaItem>::new());
     let total = RwSignal::new(0i64);
     let error = RwSignal::new(None::<String>);
@@ -489,11 +495,15 @@ fn Gallery() -> impl IntoView {
             }</span></h2>
             <p><button class="secondary" on:click=make_album>"Make an album of these photos"</button></p>
             <div class="grid">
-                {results.hits.into_iter().map(|hit| {
+                {results.hits.into_iter().enumerate().map(|(index, hit)| {
                     let path = hit.item.path.clone();
+                    let open = move |_| {
+                        let list = found.get_untracked().map(|(_, r)| r.hits.into_iter().map(|h| h.item).collect()).unwrap_or_default();
+                        viewer.set(Some((list, index)));
+                    };
                     view! {
                         <figure>
-                            <img src=thumbnail_url(&hit.item.path) alt="" loading="lazy" />
+                            <img src=thumbnail_url(&hit.item.path) alt="" loading="lazy" style="cursor:zoom-in" on:click=open />
                             <figcaption>{hit.item.date.clone().unwrap_or_else(|| "Unknown date".into())}
                                 " " <button class="secondary" on:click=move |_| similar(path.clone())>"Similar"</button></figcaption>
                         </figure>
@@ -502,14 +512,15 @@ fn Gallery() -> impl IntoView {
             </div>
         })}
         <div class="grid" style:display=move || if found.get().is_some() { "none" } else { "" }>
-            {move || items.get().into_iter().map(|item| {
+            {move || items.get().into_iter().enumerate().map(|(index, item)| {
                 let src = format!("/api/v1/thumbnail?path={}", query_encode(&item.path));
                 let name = item.path.rsplit('/').next().unwrap_or_default().to_string();
                 let caption = item.date.clone().unwrap_or_else(|| "Unknown date".into());
                 let path = item.path.clone();
                 view! {
                     <figure>
-                        <img src=src alt=name.clone() loading="lazy" />
+                        <img src=src alt=name.clone() loading="lazy" style="cursor:zoom-in"
+                             on:click=move |_| viewer.set(Some((items.get_untracked(), index))) />
                         <figcaption title=name>{caption}
                             " " <button class="secondary" on:click=move |_| similar(path.clone())>"Similar"</button></figcaption>
                     </figure>
@@ -612,6 +623,7 @@ fn Albums() -> impl IntoView {
 
 #[component]
 fn AlbumView(album: Album, back: impl Fn() + Clone + Send + Sync + 'static) -> impl IntoView {
+    let viewer = use_viewer();
     let id = album.id;
     let items = RwSignal::new(Vec::<MediaItem>::new());
     let link = RwSignal::new(None::<String>);
@@ -658,9 +670,10 @@ fn AlbumView(album: Album, back: impl Fn() + Clone + Send + Sync + 'static) -> i
         })}
         {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
         <div class="grid" style="margin-top:1rem">
-            {move || items.get().into_iter().map(|item| view! {
+            {move || items.get().into_iter().enumerate().map(|(index, item)| view! {
                 <figure>
-                    <img src=format!("/api/v1/thumbnail?path={}", query_encode(&item.path)) alt="" loading="lazy" />
+                    <img src=format!("/api/v1/thumbnail?path={}", query_encode(&item.path)) alt="" loading="lazy"
+                         style="cursor:zoom-in" on:click=move |_| viewer.set(Some((items.get_untracked(), index))) />
                     <figcaption>{item.date.clone().unwrap_or_else(|| "Unknown date".into())}</figcaption>
                 </figure>
             }).collect_view()}
@@ -1093,6 +1106,7 @@ fn face_url(face: Option<i64>) -> Option<String> {
 
 #[component]
 fn People() -> impl IntoView {
+    let viewer = use_viewer();
     let people = RwSignal::new(Vec::<Person>::new());
     let open = RwSignal::new(None::<Person>);
     let photos = RwSignal::new(Vec::<MediaItem>::new());
@@ -1177,9 +1191,10 @@ fn People() -> impl IntoView {
                     <button class="secondary" on:click=move |_| change(serde_json::json!({"hidden": true}))>"Hide"</button>
                 </div>
                 <div class="grid" style="margin-top:1rem">
-                    {move || photos.get().into_iter().map(|item| view! {
+                    {move || photos.get().into_iter().enumerate().map(|(index, item)| view! {
                         <figure>
-                            <img src=thumbnail_url(&item.path) alt="" loading="lazy" />
+                            <img src=thumbnail_url(&item.path) alt="" loading="lazy" style="cursor:zoom-in"
+                                 on:click=move |_| viewer.set(Some((photos.get_untracked(), index))) />
                             <figcaption>{item.date.clone().unwrap_or_else(|| "Unknown date".into())}</figcaption>
                         </figure>
                     }).collect_view()}
@@ -1208,5 +1223,137 @@ fn People() -> impl IntoView {
                 }).collect_view()}
             </div>
         </Show>
+    }
+}
+
+// --------------------------------------------------------------------------- viewer
+
+/// The photos being viewed and the one shown, shared by every page.
+type ViewerState = RwSignal<Option<(Vec<MediaItem>, usize)>>;
+
+fn use_viewer() -> ViewerState {
+    expect_context::<ViewerState>()
+}
+
+fn megapixels_line(item: &MediaItem) -> Option<String> {
+    let (w, h) = (item.width?, item.height?);
+    Some(format!("{w} × {h} · {:.1} MP", (w * h) as f64 / 1e6))
+}
+
+#[component]
+fn Viewer() -> impl IntoView {
+    let viewer = use_viewer();
+    let details = RwSignal::new(None::<MediaDetails>);
+    let error = RwSignal::new(None::<String>);
+    let current = move || viewer.get().and_then(|(list, index)| list.get(index).cloned());
+    let position = move || viewer.get().map(|(list, index)| format!("{} / {}", index + 1, list.len())).unwrap_or_default();
+    Effect::new(move |_| {
+        if let Some(item) = current() {
+            details.set(None);
+            let path = item.path.clone();
+            spawn_local(async move {
+                if let Ok(found) = get::<MediaDetails>(&format!("/api/v1/media/details?path={}", query_encode(&path))).await {
+                    details.set(Some(found));
+                }
+            });
+        }
+    });
+    let step = move |delta: i64| viewer.update(|state| {
+        if let Some((list, index)) = state {
+            let next = *index as i64 + delta;
+            if (0..list.len() as i64).contains(&next) {
+                *index = next as usize;
+            }
+        }
+    });
+    let close = move || viewer.set(None);
+    let mark = move |favorite: Option<bool>, rating: Option<i64>| {
+        let Some(item) = viewer.get_untracked().and_then(|(list, index)| list.get(index).cloned()) else { return };
+        spawn_local(async move {
+            let body = serde_json::json!({"path": item.path, "favorite": favorite, "rating": rating});
+            match post::<_, MediaItem>("/api/v1/media/update", &body).await {
+                Ok(updated) => viewer.update(|state| {
+                    if let Some(slot) = state.as_mut().and_then(|(list, _)| list.iter_mut().find(|m| m.path == updated.path)) {
+                        *slot = updated;
+                    }
+                }),
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
+    let keys = window_event_listener(leptos::ev::keydown, move |event| match event.key().as_str() {
+        "ArrowLeft" => step(-1),
+        "ArrowRight" => step(1),
+        "Escape" => close(),
+        "f" | "F" => {
+            if let Some(item) = viewer.get_untracked().and_then(|(list, index)| list.get(index).cloned()) {
+                mark(Some(!item.favorite), None);
+            }
+        }
+        _ => {}
+    });
+    let keys = send_wrapper::SendWrapper::new(keys);
+    on_cleanup(move || keys.take().remove());
+    view! {
+        <div class="viewer" role="dialog" aria-modal="true" aria-label="Photo viewer">
+            <div class="viewer-stage" on:click=move |_| close()>
+                {move || current().map(|item| {
+                    let path = query_encode(&item.path);
+                    if item.kind.as_deref() == Some("video") {
+                        view! {
+                            <video controls autoplay src=format!("/api/v1/media/original?path={path}")
+                                   on:click=|event| event.stop_propagation()></video>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <img src=format!("/api/v1/media/preview?path={path}") alt=item.path.rsplit('/').next().unwrap_or_default().to_string()
+                                 on:click=|event| event.stop_propagation() />
+                        }.into_any()
+                    }
+                })}
+            </div>
+            <button class="viewer-nav viewer-prev" aria-label="Previous photo" on:click=move |_| step(-1)>"‹"</button>
+            <button class="viewer-nav viewer-next" aria-label="Next photo" on:click=move |_| step(1)>"›"</button>
+            <aside class="viewer-info">
+                <p class="row" style="justify-content:space-between;align-items:center">
+                    <span class="muted">{position}</span>
+                    <button class="secondary" aria-label="Close the viewer" on:click=move |_| close()>"✕"</button>
+                </p>
+                {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+                {move || current().map(|item| {
+                    let favorite = item.favorite;
+                    let rating = item.rating.unwrap_or(0);
+                    let name = item.path.rsplit('/').next().unwrap_or_default().to_string();
+                    let download = format!("/api/v1/media/original?path={}", query_encode(&item.path));
+                    view! {
+                        <h2 style="word-break:break-all">{name.clone()}</h2>
+                        <p>{item.date.clone().unwrap_or_else(|| "Unknown date".into())}</p>
+                        {item.camera.clone().map(|camera| view! { <p class="muted">{camera}</p> })}
+                        {megapixels_line(&item).map(|line| view! { <p class="muted">{line}</p> })}
+                        {item.size.map(|size| view! { <p class="muted">{human_size(size)}</p> })}
+                        {item.lat.zip(item.lon).map(|(lat, lon)| view! { <p class="muted">{format!("{lat:.5}, {lon:.5}")}</p> })}
+                        <p class="row" style="gap:.3rem;flex-wrap:wrap">
+                            <button class:secondary=!favorite aria-pressed=favorite.to_string()
+                                    on:click=move |_| mark(Some(!favorite), None)>
+                                {if favorite { "♥ Favourite" } else { "♡ Favourite" }}</button>
+                        </p>
+                        <p role="group" aria-label="Rating">
+                            {(1..=5).map(|star| view! {
+                                <button class="secondary" style="padding:.2rem .45rem" aria-label=format!("{star} stars")
+                                        aria-pressed=(star <= rating).to_string()
+                                        on:click=move |_| mark(None, Some(if star == rating { 0 } else { star }))>
+                                    {if star <= rating { "★" } else { "☆" }}</button>
+                            }).collect_view()}
+                        </p>
+                        <p><a href=download download=name>"Download the original"</a></p>
+                    }
+                })}
+                {move || details.get().filter(|d| !d.faces.is_empty()).map(|d| view! {
+                    <h3>"People"</h3>
+                    <p>{d.faces.iter().map(|face| face.name.clone().unwrap_or_else(|| "Unnamed".into())).collect::<Vec<_>>().join(", ")}</p>
+                })}
+                <p class="muted" style="font-size:.85rem">"← → to browse · F favourite · Esc to close"</p>
+            </aside>
+        </div>
     }
 }
