@@ -76,9 +76,14 @@ fun BackupScreen(modifier: Modifier) {
         freeing = emptyList()
     }
     /** Removes from the phone what the server confirms, right now, it has filed: all of it, or only `only`. */
-    suspend fun freeNow(only: Set<String>?) {
+    /**
+     * Removes what the server holds now. With `keepRest`, photos of a move the server has not filed yet keep their
+     * move: they are offered again the next time this screen opens.
+     */
+    suspend fun freeNow(only: Set<String>?, keepRest: Boolean = false) {
+        // Sent or filed: a photo pending when the backup ended may be filed by now, so the server is asked about both.
         val candidates = withContext(Dispatchers.IO) {
-            BackupDb(context).stored().filter { (uri, _) -> only == null || uri.toString() in only }
+            BackupDb(context).sent().filter { (uri, _) -> only == null || uri.toString() in only }
         }
         if (candidates.isEmpty()) {
             message = "Nothing to remove yet: the server has not filed these photos."
@@ -88,10 +93,15 @@ fun BackupScreen(modifier: Modifier) {
         checking = candidates.size
         val safe = try {
             withContext(Dispatchers.IO) {
+                val db = BackupDb(context)
                 candidates.chunked(1000).flatMap { chunk ->
                     val states = unwrap(Native.uploadStates(org.json.JSONArray(chunk.map { it.second }).toString()))
                         as org.json.JSONObject
-                    chunk.filter { (_, sha) -> states.optString(sha) == "stored" }
+                    chunk.filter { (uri, sha) ->
+                        val state = states.optString(sha)
+                        if (state.isNotEmpty()) db.setState(uri, state)
+                        state == "stored"
+                    }
                 }.map { it.first }
             }
         } catch (e: Exception) {
@@ -100,8 +110,19 @@ fun BackupScreen(modifier: Modifier) {
         } finally {
             checking = null
         }
+        if (keepRest) {
+            val removed = safe.map { it.toString() }.toSet()
+            val rest = if (only == null) {
+                if (candidates.size > safe.size) "*" else null
+            } else {
+                (only - removed).takeIf { it.isNotEmpty() }?.joinToString("\n")
+            }
+            prefs.edit().apply { if (rest == null) remove("move") else putString("move", rest) }.apply()
+            if (rest != null) message = "${candidates.size - safe.size} photos are still being filed: they will be " +
+                                        "offered again when you come back here."
+        }
         if (safe.isEmpty()) {
-            message = "Nothing to remove yet: the server has not filed these photos."
+            if (!keepRest) message = "Nothing to remove yet: the server has not filed these photos."
             return
         }
         freeing = safe
@@ -119,8 +140,7 @@ fun BackupScreen(modifier: Modifier) {
     LaunchedEffect(finished?.id, finished?.state) {
         val move = prefs.getString("move", null) ?: return@LaunchedEffect
         if (finished == null || running != null) return@LaunchedEffect
-        prefs.edit().remove("move").apply()
-        freeNow(if (move == "*") null else move.split("\n").toSet())
+        freeNow(if (move == "*") null else move.split("\n").toSet(), keepRest = true)
     }
     LaunchedEffect(allowed, running?.state, running?.progress, refresh) {
         counts = withContext(Dispatchers.IO) { BackupDb(context).counts() }

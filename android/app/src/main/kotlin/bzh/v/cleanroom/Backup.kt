@@ -82,6 +82,15 @@ class BackupDb(context: Context) : SQLiteOpenHelper(context, "backup.db", null, 
     fun states(): Map<String, String> = readableDatabase.rawQuery("SELECT uri, state FROM files", null)
         .use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) } }
 
+    /** Files sent or filed: (uri, sha), to ask the server where they stand now. */
+    fun sent(): List<Pair<Uri, String>> = readableDatabase.rawQuery(
+        "SELECT uri, sha FROM files WHERE state IN ('stored', 'pending')", null
+    ).use { c -> buildList { while (c.moveToNext()) add(Uri.parse(c.getString(0)) to c.getString(1)) } }
+
+    fun setState(uri: Uri, state: String) {
+        writableDatabase.update("files", ContentValues().apply { put("state", state) }, "uri = ?", arrayOf(uri.toString()))
+    }
+
     fun forget(uri: Uri) {
         writableDatabase.delete("files", "uri = ?", arrayOf(uri.toString()))
     }
