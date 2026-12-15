@@ -611,11 +611,55 @@ fn Albums() -> impl IntoView {
             }
         });
     };
+    // A locked album asks for its password first.
+    let asking = RwSignal::new(None::<Album>);
+    let (secret, set_secret) = signal(String::new());
+    let try_open = move |album: Album| {
+        if !album.locked {
+            return open.set(Some(album));
+        }
+        spawn_local(async move {
+            match get::<MediaPage>(&format!("/api/v1/albums/{}/items?limit=1", album.id)).await {
+                Ok(_) => open.set(Some(album)),
+                Err(_) => {
+                    set_secret.set(String::new());
+                    asking.set(Some(album));
+                }
+            }
+        });
+    };
+    let unlock = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let Some(album) = asking.get_untracked() else { return };
+        let body = serde_json::json!({"password": secret.get_untracked()});
+        spawn_local(async move {
+            match send_json(Request::post(&format!("/api/v1/albums/{}/unlock", album.id)), &body).await {
+                Ok(()) => {
+                    asking.set(None);
+                    error.set(None);
+                    let opened = get::<Album>(&format!("/api/v1/albums/{}", album.id)).await.unwrap_or(album);
+                    open.set(Some(opened));
+                }
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
     view! {
         <Show when=move || open.get().is_none() fallback=move || view! {
             <AlbumView album=open.get().unwrap() back=move || { open.set(None); load(); } />
         }>
             <h1>"Albums"</h1>
+            {move || asking.get().map(|album| view! {
+                <form class="card row" on:submit=unlock>
+                    <div>
+                        <label for="album-secret">{format!("“{}” is locked: its password", album.name)}</label>
+                        <input id="album-secret" type="password" required autocomplete="off" prop:value=secret
+                               on:input=move |ev| set_secret.set(event_target_value(&ev)) />
+                    </div>
+                    <button type="submit">"Unlock"</button>
+                    <button type="button" class="secondary" on:click=move |_| asking.set(None)>"Cancel"</button>
+                </form>
+            })}
             <form class="card row" on:submit=create>
                 <div>
                     <label for="album-name">"New album"</label>
@@ -643,9 +687,10 @@ fn Albums() -> impl IntoView {
                         "event" => format!("{} items · event", album.count),
                         _ => format!("{} items", album.count),
                     };
+                    let label = if album.locked { format!("🔒 {label}") } else { label };
                     let chosen = album.clone();
                     view! {
-                        <figure style="cursor:pointer" on:click=move |_| open.set(Some(chosen.clone()))>
+                        <figure style="cursor:pointer" on:click=move |_| try_open(chosen.clone())>
                             {match cover {
                                 Some(src) => view! { <img src=src alt="" loading="lazy" /> }.into_any(),
                                 None => view! { <div style="aspect-ratio:4/3;background:var(--line)"></div> }.into_any(),
@@ -690,8 +735,9 @@ fn AlbumView(album: Album, back: impl Fn() + Clone + Send + Sync + 'static) -> i
         });
     };
     view! {
-        <p><button class="secondary" on:click=move |_| back()>"← Albums"</button></p>
+        <p><button class="secondary" on:click={let back = back.clone(); move |_| back()}>"← Albums"</button></p>
         <h1>{album.name.clone()} " " <span class="muted">{format!("({})", album.count)}</span></h1>
+        <AlbumLock id=id locked=album.locked back=back />
         <form class="card row" on:submit=share>
             <div style="flex:0;min-width:120px">
                 <label for="share-days">"Share for (days)"</label>
@@ -1605,5 +1651,63 @@ fn Filters() -> impl IntoView {
                 </div>
             }
         }).collect_view()}
+    }
+}
+
+// --------------------------------------------------------------------------- album passwords
+
+/// Protects an album with a password, changes or removes it, or locks the album again.
+#[component]
+fn AlbumLock(id: i64, locked: bool, back: impl Fn() + Clone + Send + Sync + 'static) -> impl IntoView {
+    let (password, set_password) = signal(String::new());
+    let message = RwSignal::new(None::<(String, bool)>);
+    let protect = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let body = serde_json::json!({"password": password.get_untracked()});
+        spawn_local(async move {
+            match send_json(Request::post(&format!("/api/v1/albums/{id}/password")), &body).await {
+                Ok(()) => {
+                    set_password.set(String::new());
+                    message.set(Some(("Password saved: the album's photos are hidden everywhere else while it is locked.".into(), false)));
+                }
+                Err(error) => message.set(Some((error, true))),
+            }
+        });
+    };
+    let unprotect = move |_| spawn_local(async move {
+        match send_json(Request::post(&format!("/api/v1/albums/{id}/password")), &serde_json::json!({"password": null})).await {
+            Ok(()) => message.set(Some(("Password removed.".into(), false))),
+            Err(error) => message.set(Some((error, true))),
+        }
+    });
+    let lock_now = {
+        let back = back.clone();
+        move |_| {
+            let back = back.clone();
+            spawn_local(async move {
+                if post_empty(&format!("/api/v1/albums/{id}/lock")).await.is_ok() {
+                    back();
+                }
+            });
+        }
+    };
+    view! {
+        <form class="card row" on:submit=protect>
+            <div>
+                <label for="album-password">{if locked { "Locked with a password: change it" } else { "Protect with a password" }}</label>
+                <input id="album-password" type="password" autocomplete="new-password" minlength="4" prop:value=password
+                       on:input=move |ev| set_password.set(event_target_value(&ev)) />
+            </div>
+            <button type="submit">{if locked { "Change" } else { "Lock with this password" }}</button>
+            {locked.then(|| view! {
+                <button type="button" class="secondary" on:click=lock_now.clone()>"Lock now"</button>
+                <button type="button" class="secondary" on:click=unprotect>"Remove the password"</button>
+            })}
+        </form>
+        {move || message.get().map(|(text, failed)| if failed {
+            view! { <p class="error" role="alert">{text}</p> }.into_any()
+        } else {
+            view! { <p class="card" role="status">{text}</p> }.into_any()
+        })}
     }
 }
