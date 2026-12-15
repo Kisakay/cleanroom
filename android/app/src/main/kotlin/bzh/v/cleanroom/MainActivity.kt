@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -57,6 +58,7 @@ fun CleanroomTheme(content: @Composable () -> Unit) {
 private enum class Tab(val label: String, val icon: ImageVector) {
     Photos("Photos", Icons.Filled.Home),
     Albums("Albums", Icons.Filled.Star),
+    Map("Map", Icons.Filled.Place),
     Backup("Backup", Icons.Filled.Refresh),
     Settings("Settings", Icons.Filled.Settings),
 }
@@ -82,6 +84,7 @@ private fun Root() {
         when (tab) {
             Tab.Photos -> PhotosScreen(modifier)
             Tab.Albums -> AlbumsScreen(modifier)
+            Tab.Map -> MapScreen(modifier)
             Tab.Backup -> BackupScreen(modifier)
             Tab.Settings -> SettingsScreen(modifier, paired, onSignedOut = { Account.set(null); account = null })
         }

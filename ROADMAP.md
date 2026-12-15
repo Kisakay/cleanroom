@@ -298,6 +298,14 @@ Group the people in your library, name them, and use them everywhere: filters, s
 Catalogue changes: `faces(id, sha, box, landmarks, quality, embedding BLOB, person_id, state)` and
 `people(id, name, cover_face_id, hidden)`.
 
+## Android app
+
+Done on `next`: a native app (Kotlin, Jetpack Compose; Rust through plain JNI for TLS, device keys and uploads).
+Pairing with the certificate fingerprint checked by eye, timeline, albums (with their passwords), viewer, map,
+backup of the phone's photos and videos (by SHA-256, only what the server lacks, by itself on Wi-Fi) and freeing
+space once the server confirms. Tried end to end on an emulator. Remaining: a release key and a way to install
+updates, sharing photos from other apps into Cleanroom, video playback, and search.
+
 ## Map
 
 Done on `next`: a Map page places photos by their EXIF GPS coordinates on an OpenStreetMap map. Points are groups of

@@ -384,13 +384,17 @@ needs `fusermount3` (on NixOS, `programs.fuse` or any desktop configuration prov
 from Rust (`crates/mobile`, called through plain JNI): pinned TLS to a self-signed server, a post-quantum device
 key of its own (Ed25519 and SLH-DSA) kept in the app's private storage. It pairs with a server, backs up the
 phone's photos and videos (only what the server lacks, checked by SHA-256, by itself on Wi-Fi if wanted), frees
-the phone of what the server confirms is in the library, and browses the library and its albums.
+the phone of what the server confirms is in the library, and browses the library, its albums and the map
+(OpenStreetMap through osmdroid, a native view).
 
 ```sh
 nix-shell android/shell.nix      # Android SDK, NDK, JDK, Gradle, cargo-ndk (accepts the Android SDK licence)
 ./android/build.sh               # android/app/build/outputs/apk/debug/app-debug.apk
 adb install android/app/build/outputs/apk/debug/app-debug.apk
+./android/build.sh release       # shrunk APK; signed with CLEANROOM_KEYSTORE if set, else the debug key
 ```
+
+`android/emulator.nix` adds an x86_64 emulator; build for it with `CLEANROOM_ANDROID_ABIS="arm64-v8a x86_64"`.
 
 The phone reaches the server over the network, so the server needs TLS (`--tls-self-signed`) and an address the
 phone can reach (the local network or a VPN).
