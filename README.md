@@ -282,6 +282,7 @@ it, so that the first person to reach the server cannot take it over.
 | `GET /api/v1/storage` | Space used by kind, year and camera |
 | `GET`/`DELETE /api/v1/faces`, `GET /api/v1/people`, `PATCH /api/v1/people/{id}`, `POST …/merge`, `GET …/photos` | Face recognition: people found in photos, named and merged; erase all face data (jobs `install_face_models`, `faces`) |
 | `GET`/`POST /api/v1/labels`, `GET`/`PATCH`/`DELETE /api/v1/labels/{id}` | Content filters and rules: editable labels described in a few phrases, which can blur their photos and send them to an album |
+| `POST /api/v1/albums/{id}/password`, `POST /api/v1/albums/{id}/unlock`, `POST /api/v1/albums/{id}/lock` | Album passwords (Argon2id): a locked album's photos are hidden from the gallery, search, filters, people and media routes until its password is given; unlocking lasts 15 minutes per account, wrong passwords are throttled |
 | `GET /api/v1/sensitive`, `GET /api/v1/sensitive/status` | Photos to blur; the sensitive picture detector and its progress (jobs `install_sensitive_model`, `sensitive`) |
 | `GET /api/v1/ai`, `GET /api/v1/search?q=`, `GET /api/v1/similar?path=` | AI search in any language and "more like this" (jobs `install_model`, `index`) |
 | `GET /api/v1/duplicates`, `POST /api/v1/duplicates/{id}` | Near-duplicate pairs to review; keep one, the other, or both |

@@ -45,6 +45,8 @@ pub struct AppState {
     pub auth: AuthState,
     /// AI search: the model (loaded on first use) and the cached vectors.
     pub ai: Arc<ai::Ai>,
+    /// Albums unlocked with their password, per user.
+    pub(crate) unlocks: albums::Unlocks,
     /// Folder of the built web dashboard, served at `/` when set.
     pub web_root: Option<PathBuf>,
     /// One-time code required to create the owner account, shown in the server console while no account exists:
@@ -94,7 +96,16 @@ pub async fn open_with_models(library: &Path, database_url: Option<&str>, models
     let jobs = Jobs::start(library.clone(), store.clone(), ai.clone()).await?;
     let auth = AuthState::load(&store).await?;
     let setup_code = (store.user_count().await? == 0).then(cleanroom_auth::new_token);
-    Ok(AppState { library, store, jobs, auth, ai, web_root: None, setup_code: Mutex::new(setup_code) })
+    Ok(AppState {
+        library,
+        store,
+        jobs,
+        auth,
+        ai,
+        unlocks: Default::default(),
+        web_root: None,
+        setup_code: Mutex::new(setup_code),
+    })
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -153,6 +164,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/albums/{id}/order", post(albums::reorder))
         .route("/api/v1/albums/{id}/shares", get(albums::shares).post(albums::create_share))
         .route("/api/v1/shares/{id}/revoke", post(albums::revoke_share))
+        .route("/api/v1/albums/{id}/password", post(albums::set_password))
+        .route("/api/v1/albums/{id}/unlock", post(albums::unlock))
+        .route("/api/v1/albums/{id}/lock", post(albums::lock))
         .route("/api/v1/suggestions/events", get(albums::event_suggestions))
         .route("/api/v1/suggestions/events/accept", post(albums::accept_event))
         .route("/api/v1/suggestions/events/ignore", post(albums::ignore_event))
@@ -257,7 +271,8 @@ async fn stats(State(state): State<Arc<AppState>>, caller: Caller) -> Result<Jso
 async fn media(State(state): State<Arc<AppState>>, caller: Caller, Query(query): Query<MediaQuery>)
                -> Result<Json<MediaPage>, Failure> {
     caller.require(Scope::Read)?;
-    Ok(Json(state.store.media_page(&query).await?))
+    let hidden = albums::hidden_albums(&state, caller.user_id).await?;
+    Ok(Json(state.store.media_page_hiding(&query, &hidden).await?))
 }
 
 #[derive(Deserialize)]
@@ -281,6 +296,7 @@ pub(crate) fn library_media(library: &Path, relative: &str) -> Option<PathBuf> {
 async fn thumbnail(State(state): State<Arc<AppState>>, caller: Caller, Query(query): Query<ThumbnailQuery>)
                    -> Result<Response, Failure> {
     caller.require(Scope::Read)?;
+    albums::deny_hidden(&state, caller.user_id, &query.path).await?;
     let response = serve_thumbnail(&state, &query.path).await?;
     if media::wants_blur(query.blur.as_deref()) { media::blur_response(response).await } else { Ok(response) }
 }

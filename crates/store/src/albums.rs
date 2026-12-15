@@ -84,6 +84,7 @@ struct AlbumRow {
     cover: Option<String>,
     parent_id: Option<i64>,
     position: Option<i64>,
+    locked: i64,
 }
 
 const MEDIA_COLUMNS: &str =
@@ -101,7 +102,7 @@ pub struct ShareRecord {
 impl Store {
     async fn album_row(&self, id: i64) -> Result<Option<AlbumRow>> {
         Ok(sqlx::query_as::<_, AlbumRow>(
-            "SELECT id, name, kind, rules, sort, cover, parent_id, position FROM albums WHERE id = $1")
+            "SELECT id, name, kind, rules, sort, cover, parent_id, position, CASE WHEN password_hash IS NULL THEN 0 ELSE 1 END AS locked FROM albums WHERE id = $1")
             .bind(id)
             .fetch_optional(self.pool())
             .await?)
@@ -166,12 +167,13 @@ impl Store {
             count: summary.try_get(0)?,
             first: summary.try_get(1)?,
             last: summary.try_get(2)?,
+            locked: row.locked != 0,
         })
     }
 
     pub async fn albums(&self, order: AlbumOrder) -> Result<Vec<Album>> {
         let rows = sqlx::query_as::<_, AlbumRow>(
-            "SELECT id, name, kind, rules, sort, cover, parent_id, position FROM albums")
+            "SELECT id, name, kind, rules, sort, cover, parent_id, position, CASE WHEN password_hash IS NULL THEN 0 ELSE 1 END AS locked FROM albums")
             .fetch_all(self.pool())
             .await?;
         let mut albums = Vec::with_capacity(rows.len());
@@ -329,6 +331,43 @@ impl Store {
                 .try_get(0)?
         };
         Ok(count > 0)
+    }
+
+    // ------------------------------------------------------------------ passwords
+
+    /// An album's password hash, when it has one.
+    pub async fn album_password(&self, id: i64) -> Result<Option<String>> {
+        Ok(sqlx::query("SELECT password_hash FROM albums WHERE id = $1")
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await?
+            .map(|row| row.try_get::<Option<String>, _>(0))
+            .transpose()?
+            .flatten())
+    }
+
+    /// Protects an album (`Some` hash) or removes its protection (`None`).
+    pub async fn set_album_password(&self, id: i64, hash: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE albums SET password_hash = $1 WHERE id = $2").bind(hash).bind(id).execute(self.pool()).await?;
+        Ok(())
+    }
+
+    /// Albums protected by a password.
+    pub async fn locked_albums(&self) -> Result<Vec<i64>> {
+        let rows = sqlx::query("SELECT id FROM albums WHERE password_hash IS NOT NULL ORDER BY id").fetch_all(self.pool()).await?;
+        Ok(rows.iter().map(|r| r.try_get(0)).collect::<Result<_, _>>()?)
+    }
+
+    /// The photos of these albums.
+    pub async fn photos_of_albums(&self, ids: &[i64]) -> Result<std::collections::HashSet<String>> {
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let list: Vec<String> = ids.iter().map(i64::to_string).collect();
+        // Safe: the list is made of integers only.
+        let sql = format!("SELECT DISTINCT path FROM album_items WHERE album_id IN ({})", list.join(", "));
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(self.pool()).await?;
+        Ok(rows.iter().map(|r| r.try_get(0)).collect::<Result<_, _>>()?)
     }
 
     // ------------------------------------------------------------------ share links

@@ -91,6 +91,7 @@ fn preview_file(library: &std::path::Path, source: &std::path::Path) -> Option<s
 pub async fn preview(State(state): State<Arc<AppState>>, caller: Caller, Query(query): Query<PathQuery>)
                      -> Result<Response, Failure> {
     caller.require(Scope::Read)?;
+    crate::albums::deny_hidden(&state, caller.user_id, &query.path).await?;
     let source = source(&state, &query.path)?;
     let library = state.library.clone();
     let file = tokio::task::spawn_blocking(move || preview_file(&library, &source))
@@ -107,6 +108,7 @@ pub async fn preview(State(state): State<Arc<AppState>>, caller: Caller, Query(q
 pub async fn original(State(state): State<Arc<AppState>>, caller: Caller, Query(query): Query<PathQuery>,
                       request: Request) -> Result<Response, Failure> {
     caller.require(Scope::Read)?;
+    crate::albums::deny_hidden(&state, caller.user_id, &query.path).await?;
     let source = source(&state, &query.path)?;
     let name = source.file_name().and_then(|n| n.to_str()).unwrap_or("media").replace('"', "");
     let mut response = tower_http::services::ServeFile::new(&source)
@@ -130,6 +132,7 @@ async fn item(state: &AppState, path: &str) -> Result<MediaItem, Failure> {
 pub async fn details(State(state): State<Arc<AppState>>, caller: Caller, Query(query): Query<PathQuery>)
                      -> Result<Json<MediaDetails>, Failure> {
     caller.require(Scope::Read)?;
+    crate::albums::deny_hidden(&state, caller.user_id, &query.path).await?;
     let item = item(&state, &query.path).await?;
     let faces = state.store.faces_in(&query.path).await?;
     Ok(Json(MediaDetails { item, faces }))
@@ -138,6 +141,7 @@ pub async fn details(State(state): State<Arc<AppState>>, caller: Caller, Query(q
 pub async fn update(State(state): State<Arc<AppState>>, caller: Caller, Json(request): Json<UpdateMedia>)
                     -> Result<Json<MediaItem>, Failure> {
     caller.require(Scope::Organise)?;
+    crate::albums::deny_hidden(&state, caller.user_id, &request.path).await?;
     if request.rating.is_some_and(|r| !(0..=5).contains(&r)) {
         return Err(Failure(StatusCode::BAD_REQUEST, "A rating goes from 0 to 5".into()));
     }

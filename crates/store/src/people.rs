@@ -139,16 +139,25 @@ impl Store {
         Ok(self.people(1, true).await?.into_iter().find(|p| p.id == id))
     }
 
-    /// Photos showing a person, newest first.
-    pub async fn person_photos(&self, id: i64, offset: i64, limit: i64) -> Result<MediaPage> {
+    /// Photos showing a person, newest first, without the photos of these (locked) albums.
+    pub async fn person_photos(&self, id: i64, offset: i64, limit: i64, hidden_albums: &[i64]) -> Result<MediaPage> {
         let (limit, offset) = (limit.clamp(1, MAX_PAGE), offset.max(0));
-        let total: i64 = sqlx::query("SELECT COUNT(DISTINCT path) FROM faces WHERE person_id = $1")
+        let hide = if hidden_albums.is_empty() {
+            String::new()
+        } else {
+            let ids: Vec<String> = hidden_albums.iter().map(i64::to_string).collect();
+            format!(" AND path NOT IN (SELECT path FROM album_items WHERE album_id IN ({}))", ids.join(", "))
+        };
+        // Safe: built from constants and integer album ids only.
+        let total: i64 = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(DISTINCT path) FROM faces WHERE person_id = $1{hide}")))
             .bind(id)
             .fetch_one(self.pool())
             .await?
             .try_get(0)?;
+        let hide_media = hide.replace(" AND path NOT IN", " AND m.path NOT IN");
         let sql = format!("SELECT {MEDIA_COLUMNS} FROM media m
-                           WHERE m.path IN (SELECT path FROM faces WHERE person_id = $1)
+                           WHERE m.path IN (SELECT path FROM faces WHERE person_id = $1){hide_media}
                            ORDER BY m.date DESC NULLS LAST, m.path LIMIT $2 OFFSET $3");
         let rows = sqlx::query_as::<_, MediaRow>(sqlx::AssertSqlSafe(sql))
             .bind(id)

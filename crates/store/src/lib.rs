@@ -191,9 +191,22 @@ impl Store {
 
     /// One page of the gallery.
     pub async fn media_page(&self, query: &MediaQuery) -> Result<MediaPage> {
+        self.media_page_hiding(query, &[]).await
+    }
+
+    /// One page of the gallery without the photos of these (locked) albums.
+    pub async fn media_page_hiding(&self, query: &MediaQuery, hidden_albums: &[i64]) -> Result<MediaPage> {
         let limit = query.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
         let offset = query.offset.max(0);
-        let filter = if query.kind.is_some() { " WHERE kind = $1" } else { "" };
+        let mut conditions = Vec::new();
+        if query.kind.is_some() {
+            conditions.push("kind = $1".to_string());
+        }
+        if !hidden_albums.is_empty() {
+            let ids: Vec<String> = hidden_albums.iter().map(i64::to_string).collect();
+            conditions.push(format!("path NOT IN (SELECT path FROM album_items WHERE album_id IN ({}))", ids.join(", ")));
+        }
+        let filter = if conditions.is_empty() { String::new() } else { format!(" WHERE {}", conditions.join(" AND ")) };
         let next = if query.kind.is_some() { 2 } else { 1 };
         let order = match query.sort {
             Sort::NewestFirst => "date DESC NULLS LAST, path",
@@ -205,8 +218,8 @@ impl Store {
             next + 1
         );
         let count_sql = format!("SELECT COUNT(*) FROM media{filter}");
-        // Safe: both strings are assembled only from the constant fragments above; every value from the request
-        // (kind, limit, offset) is a bound parameter.
+        // Safe: both strings are assembled only from the constant fragments above and integer album ids; every value
+        // from the request (kind, limit, offset) is a bound parameter.
         let mut items = sqlx::query_as::<_, MediaRow>(sqlx::AssertSqlSafe(sql));
         let mut count = sqlx::query(sqlx::AssertSqlSafe(count_sql));
         if let Some(kind) = query.kind {

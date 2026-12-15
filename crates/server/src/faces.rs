@@ -276,7 +276,8 @@ pub async fn photos(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(
                     Query(query): Query<PageQuery>) -> Result<Json<MediaPage>, Failure> {
     caller.require(Scope::Read)?;
     state.store.person(id).await?.ok_or_else(no_person)?;
-    Ok(Json(state.store.person_photos(id, query.offset, query.limit.unwrap_or(cleanroom_api::DEFAULT_PAGE)).await?))
+    let hidden = crate::albums::hidden_albums(&state, caller.user_id).await?;
+    Ok(Json(state.store.person_photos(id, query.offset, query.limit.unwrap_or(cleanroom_api::DEFAULT_PAGE), &hidden).await?))
 }
 
 pub async fn update(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(id): UrlPath<i64>,
@@ -308,6 +309,7 @@ pub async fn thumbnail(State(state): State<Arc<AppState>>, caller: Caller, UrlPa
                        -> Result<Response, Failure> {
     caller.require(Scope::Read)?;
     let (path, area) = state.store.face(id).await?.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "Face not found".into()))?;
+    crate::albums::deny_hidden(&state, caller.user_id, &path).await?;
     let library = state.library.clone();
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let picture = upright(&library, &path).ok_or_else(|| anyhow!("the photo cannot be read"))?;

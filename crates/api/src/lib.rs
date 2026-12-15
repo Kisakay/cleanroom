@@ -513,6 +513,21 @@ pub struct Album {
     /// Capture dates of the oldest and newest dated items.
     pub first: Option<String>,
     pub last: Option<String>,
+    /// Protected by a password: its photos stay hidden everywhere until it is unlocked.
+    #[serde(default)]
+    pub locked: bool,
+}
+
+/// `POST /api/v1/albums/{id}/password`: protect an album, change its password, or (`None`) remove it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumPassword {
+    pub password: Option<String>,
+}
+
+/// `POST /api/v1/albums/{id}/unlock`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnlockAlbum {
+    pub password: String,
 }
 
 /// `POST /api/v1/albums`

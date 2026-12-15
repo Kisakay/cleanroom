@@ -350,7 +350,9 @@ pub async fn label(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(i
         return Err(unknown());
     }
     let classes = classes(&state.store, &state.ai).await?;
-    let list = classes.get(&id).cloned().unwrap_or_default();
+    let hidden = crate::albums::hidden_photos(&state, caller.user_id).await?;
+    let mut list = classes.get(&id).cloned().unwrap_or_default();
+    list.retain(|(_, _, path)| !hidden.contains(path));
     let chosen: Vec<&(f32, f32, String)> = list.iter().take(query.limit.unwrap_or(120).clamp(1, 1000)).collect();
     let paths: Vec<String> = chosen.iter().map(|(_, _, path)| path.clone()).collect();
     let scores: HashMap<&String, f32> = chosen.iter().map(|(_, score, path)| (path, *score)).collect();
@@ -455,7 +457,9 @@ pub async fn remove(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(
 /// `GET /api/v1/sensitive`: the photos to blur.
 pub async fn blurred_photos(State(state): State<Arc<AppState>>, caller: Caller) -> Result<Json<Vec<String>>, Failure> {
     caller.require(Scope::Read)?;
-    let mut paths: Vec<String> = blurred(&state.store, &state.ai).await?.into_iter().collect();
+    let hidden = crate::albums::hidden_photos(&state, caller.user_id).await?;
+    let mut paths: Vec<String> =
+        blurred(&state.store, &state.ai).await?.into_iter().filter(|path| !hidden.contains(path)).collect();
     paths.sort();
     Ok(Json(paths))
 }

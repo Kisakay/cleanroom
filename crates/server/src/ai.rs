@@ -249,11 +249,13 @@ fn relative_cut<T>(scored: &mut Vec<(f32, T)>) {
     }
 }
 
-async fn rank(state: &AppState, query: Vec<f32>, limit: usize, skip: Option<&str>) -> Result<SearchResults, Failure> {
+async fn rank(state: &AppState, query: Vec<f32>, limit: usize, skip: Option<&str>, user: i64)
+              -> Result<SearchResults, Failure> {
     let vectors = state.ai.vectors(&state.store).await?;
+    let hidden = crate::albums::hidden_photos(state, user).await?;
     let mut scored: Vec<(f32, &String)> = vectors
         .iter()
-        .filter(|(path, _)| Some(path.as_str()) != skip)
+        .filter(|(path, _)| Some(path.as_str()) != skip && !hidden.contains(path))
         .map(|(path, vector)| (cleanroom_ai::similarity(&query, vector), path))
         .collect();
     relative_cut(&mut scored);
@@ -289,7 +291,7 @@ pub async fn search(State(state): State<Arc<AppState>>, caller: Caller, Query(qu
         .await
         .map_err(|e| anyhow!("{e}"))?
         .map_err(not_ready)?;
-    Ok(Json(rank(&state, vector, query.limit.unwrap_or(60), None).await?))
+    Ok(Json(rank(&state, vector, query.limit.unwrap_or(60), None, caller.user_id).await?))
 }
 
 #[derive(Deserialize)]
@@ -301,12 +303,13 @@ pub struct SimilarQuery {
 pub async fn similar(State(state): State<Arc<AppState>>, caller: Caller, Query(query): Query<SimilarQuery>)
                      -> Result<Json<SearchResults>, Failure> {
     caller.require(Scope::Read)?;
+    crate::albums::deny_hidden(&state, caller.user_id, &query.path).await?;
     let vectors = state.ai.vectors(&state.store).await?;
     let Some((_, vector)) = vectors.iter().find(|(path, _)| *path == query.path) else {
         return Err(Failure(StatusCode::NOT_FOUND, "This photo is not indexed yet".into()));
     };
     let vector = vector.clone();
-    Ok(Json(rank(&state, vector, query.limit.unwrap_or(60), Some(&query.path)).await?))
+    Ok(Json(rank(&state, vector, query.limit.unwrap_or(60), Some(&query.path), caller.user_id).await?))
 }
 
 #[cfg(test)]

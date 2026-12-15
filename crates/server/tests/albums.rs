@@ -268,3 +268,62 @@ async fn the_desktop_engine_understands_server_albums() {
     assert_eq!(send(&router, "GET", &format!("/api/v1/albums/{}/shares", manual.id), t, None).await.2, b"[]",
                "its share links went with it");
 }
+
+#[tokio::test]
+async fn a_locked_album_hides_its_photos_until_its_password_is_given() {
+    let (_env, router, token) = library().await;
+    let t = Some(token.as_str());
+    let (_, album) = json::<Album>(&router, "POST", "/api/v1/albums", t, Some(json!({"name": "Secret"}))).await;
+    let id = album.unwrap().id;
+    json::<Album>(&router, "POST", &format!("/api/v1/albums/{id}/items"), t, Some(json!({"paths": [A]}))).await;
+    let total = |router: axum::Router, token: Option<String>| async move {
+        let (_, _, body) = send(&router, "GET", "/api/v1/media", token.as_deref(), None).await;
+        serde_json::from_slice::<MediaPage>(&body).unwrap().total
+    };
+
+    let (code, _, _) = send(&router, "POST", &format!("/api/v1/albums/{id}/password"), t, Some(json!({"password": "abc"}))).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "too short");
+    let (code, _, _) = send(&router, "POST", &format!("/api/v1/albums/{id}/password"), t, Some(json!({"password": "open sesame"}))).await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+    assert_eq!(total(router.clone(), Some(token.clone())).await, 3, "whoever set the password has it open");
+    send(&router, "POST", &format!("/api/v1/albums/{id}/lock"), t, None).await;
+
+    // Locked: the album shows its name, not its photos, and its photos are gone from everywhere else.
+    assert_eq!(total(router.clone(), Some(token.clone())).await, 2);
+    let (_, list) = json::<Vec<Album>>(&router, "GET", "/api/v1/albums", t, None).await;
+    let secret = list.unwrap().into_iter().find(|a| a.id == id).unwrap();
+    assert!(secret.locked && secret.cover.is_none());
+    assert_eq!(send(&router, "GET", &format!("/api/v1/albums/{id}/items"), t, None).await.0, StatusCode::LOCKED);
+    for uri in [format!("/api/v1/thumbnail?path={A}"), format!("/api/v1/media/preview?path={A}"),
+                format!("/api/v1/media/original?path={A}"), format!("/api/v1/media/details?path={A}")] {
+        assert_eq!(send(&router, "GET", &uri, t, None).await.0, StatusCode::NOT_FOUND, "{uri}");
+    }
+    assert_eq!(send(&router, "POST", &format!("/api/v1/albums/{id}/items"), t, Some(json!({"paths": [B]}))).await.0,
+               StatusCode::LOCKED, "a locked album cannot be changed");
+
+    // The wrong password, then the right one.
+    assert_eq!(send(&router, "POST", &format!("/api/v1/albums/{id}/unlock"), t, Some(json!({"password": "nope"}))).await.0,
+               StatusCode::UNAUTHORIZED);
+    assert_eq!(send(&router, "POST", &format!("/api/v1/albums/{id}/unlock"), t, Some(json!({"password": "open sesame"}))).await.0,
+               StatusCode::NO_CONTENT);
+    let (_, page) = json::<MediaPage>(&router, "GET", &format!("/api/v1/albums/{id}/items"), t, None).await;
+    assert_eq!(paths(&page.unwrap()), [A]);
+    assert_eq!(total(router.clone(), Some(token.clone())).await, 3);
+
+    // Unlocking is per person: another account still does not see the photo.
+    send(&router, "POST", "/api/v1/auth/users", t,
+         Some(json!({"username": "member", "password": "member password!", "role": "member"}))).await;
+    let (_, _, body) = send(&router, "POST", "/api/v1/auth/login", None,
+                            Some(json!({"username": "member", "password": "member password!"}))).await;
+    let member: cleanroom_api::SessionToken = serde_json::from_slice(&body).unwrap();
+    assert_eq!(total(router.clone(), Some(member.token.clone())).await, 2);
+    assert_eq!(send(&router, "GET", &format!("/api/v1/thumbnail?path={A}"), Some(&member.token), None).await.0,
+               StatusCode::NOT_FOUND);
+
+    // Removing the password, while open.
+    let (code, _, _) = send(&router, "POST", &format!("/api/v1/albums/{id}/password"), t, Some(json!({"password": null}))).await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+    assert_eq!(total(router.clone(), Some(member.token.clone())).await, 3);
+    let (_, album) = json::<Album>(&router, "GET", &format!("/api/v1/albums/{id}"), t, None).await;
+    assert!(!album.unwrap().locked);
+}

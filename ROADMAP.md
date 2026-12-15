@@ -221,7 +221,9 @@ the labels still need checking by eye on real photos. Labels are editable from t
 labels of one's own); they are independent (a photo carries every label it clearly stands out for), and any label can
 blur its photos (blurred thumbnails and previews come from the server, a click reveals them) and send its photos to
 an album, new imports included. A sensitive picture detector (ViT, Apache 2.0, 89 MB) backs the Sensitive label with
-an absolute probability. Remaining: quality filters, video frames, GPU execution, and search in the desktop app. Imports already queue the
+an absolute probability. Albums can be locked with a password: their photos then disappear from everywhere else
+(gallery, search, filters, people, thumbnails and originals) until the album is unlocked, per account, for 15 minutes.
+Remaining: quality filters, video frames, GPU execution, and search in the desktop app. Imports already queue the
 indexing of their new photos (at low priority) once the model is installed.
 
 - **Natural-language search**: type "red car", "snow in the mountains" or "birthday cake". Results come from image
