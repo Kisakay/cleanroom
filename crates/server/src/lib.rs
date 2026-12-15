@@ -12,6 +12,7 @@ pub mod auth;
 pub mod library;
 pub mod jobs;
 pub mod tls;
+pub mod vault;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -47,6 +48,8 @@ pub struct AppState {
     pub ai: Arc<ai::Ai>,
     /// Albums unlocked with their password, per user.
     pub(crate) unlocks: albums::Unlocks,
+    /// Set when the library is a mounted vault: signalled to lock it again.
+    pub vault_lock: Option<Arc<tokio::sync::Notify>>,
     /// Folder of the built web dashboard, served at `/` when set.
     pub web_root: Option<PathBuf>,
     /// One-time code required to create the owner account, shown in the server console while no account exists:
@@ -103,6 +106,7 @@ pub async fn open_with_models(library: &Path, database_url: Option<&str>, models
         auth,
         ai,
         unlocks: Default::default(),
+        vault_lock: None,
         web_root: None,
         setup_code: Mutex::new(setup_code),
     })
@@ -112,6 +116,8 @@ pub fn router(state: Arc<AppState>) -> Router {
     let web = state.web_root.clone();
     let api = Router::new()
         .route("/api/v1/health", get(health))
+        .route("/api/v1/vault/status", get(vault::status))
+        .route("/api/v1/vault/lock", post(vault::lock))
         .route("/api/v1/stats", get(stats))
         .route("/api/v1/media", get(media))
         .route("/api/v1/thumbnail", get(thumbnail))
@@ -184,7 +190,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 }
 
 /// Headers sent with every response.
-async fn security_headers(mut response: Response) -> Response {
+pub(crate) async fn security_headers(mut response: Response) -> Response {
     let headers = response.headers_mut();
     for (name, value) in [
         (header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"),
@@ -206,7 +212,12 @@ async fn security_headers(mut response: Response) -> Response {
 pub async fn serve(state: AppState, bind: SocketAddr, tls: Option<tls::Tls>,
                    shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
     let library = state.library.display().to_string();
-    let app = router(Arc::new(state));
+    serve_router(router(Arc::new(state)), &library, bind, tls, shutdown).await
+}
+
+/// Serves any router (the library's, or a sealed vault's) until `shutdown` completes.
+pub async fn serve_router(app: Router, library: &str, bind: SocketAddr, tls: Option<tls::Tls>,
+                          shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
     match tls {
         None => {
             if !bind.ip().is_loopback() {

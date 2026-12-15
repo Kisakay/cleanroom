@@ -23,6 +23,7 @@ pub enum Certificate {
 }
 
 /// A ready TLS configuration and the SHA-256 fingerprint of its certificate.
+#[derive(Clone)]
 pub struct Tls {
     pub config: Arc<rustls::ServerConfig>,
     pub fingerprint: String,

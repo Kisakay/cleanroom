@@ -349,6 +349,28 @@ X25519 as the fallback; responses carry HSTS, `nosniff`, `no-referrer` and `DENY
 refused on anything but a loopback address. Jobs accepted by the server never delete anything (sources and
 archives are always kept).
 
+### Encrypted vault
+
+A library can live in an encrypted vault: on disk there is only ciphertext (content, file names and the
+catalogue), and the plaintext exists in RAM only, as a FUSE mount under `$XDG_RUNTIME_DIR`. The master key is 24
+English words (BIP-39, 256 bits); an optional day-to-day passphrase is stretched with Argon2id. Files are encrypted
+in 4 KiB XChaCha20-Poly1305 blocks, so a video is decrypted only where it is read; names with AES-256-SIV. Files can
+be added while the vault is locked: they are encrypted to its X-Wing public key (ML-KEM-768 + X25519, post-quantum)
+and enter the library at the next unlock. The format, threat model and the test behind each property are in
+[crates/vault/PROTOCOL.md](crates/vault/PROTOCOL.md).
+
+```sh
+cleanroom vault create ~/Photos.vault                  # shows the 24 words, once
+cleanroomd --vault ~/Photos.vault --web crates/web/dist  # starts sealed: unlock from the dashboard
+cleanroom vault mount ~/Photos.vault                   # or mount it by hand, until Enter
+cleanroom vault seal ~/Photos.vault IMG_0001.JPG --to 2026/12/IMG_0001.JPG   # add while locked
+cleanroom vault passphrase ~/Photos.vault              # set or change the passphrase (asks for the words)
+```
+
+The server answers only `GET /api/v1/vault/status` and `POST /api/v1/vault/unlock` (`{"words": ...}` or
+`{"passphrase": ...}`) while sealed; `POST /api/v1/vault/lock` (administrators) unmounts the library again. FUSE
+needs `fusermount3` (on NixOS, `programs.fuse` or any desktop configuration provides it).
+
 ## Roadmap
 
 The next major version brings a client/server mode with a web dashboard, albums sorting and smart albums, local AI

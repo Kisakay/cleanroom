@@ -298,6 +298,17 @@ Group the people in your library, name them, and use them everywhere: filters, s
 Catalogue changes: `faces(id, sha, box, landmarks, quality, embedding BLOB, person_id, state)` and
 `people(id, name, cover_face_id, hidden)`.
 
+## Encrypted vault
+
+Done on `next`: a library can be kept in a vault whose only plaintext is a FUSE mount in RAM. A 24-word BIP-39
+master key, an optional Argon2id passphrase, XChaCha20-Poly1305 4 KiB blocks (random access, SQLite and videos read
+from the middle), AES-256-SIV names, an HMAC-authenticated header, and a sealed inbox encrypted to an X-Wing
+(ML-KEM-768 + X25519) public key so imports keep working while locked. The keys and the mount live in a daemon
+process of their own. `cleanroomd --vault` starts sealed and is unlocked from the dashboard; `cleanroom vault`
+creates, mounts, seals and changes the passphrase. Specification and proofs: `crates/vault/PROTOCOL.md`.
+Remaining: the desktop app opening a vault, moving an existing library into a vault from the app, and the phone
+import sealing files while the vault is locked.
+
 ---
 
 ## Decisions
