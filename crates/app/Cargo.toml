@@ -57,7 +57,7 @@ notify-rust.workspace = true
 [dev-dependencies]
 cleanroom-testkit.workspace = true
 cleanroom-server.workspace = true
-egui_kittest = "0.31"
+egui_kittest = { version = "0.31", features = ["wgpu", "snapshot"] }
 zip.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

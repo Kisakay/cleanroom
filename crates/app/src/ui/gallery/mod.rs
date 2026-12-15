@@ -1372,7 +1372,7 @@ impl Page for Gallery {
             .exact_width(230.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(t.panel).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 12))
+            .frame(egui::Frame::new().fill(t.panel).corner_radius(common::CARD_RADIUS).inner_margin(egui::Margin::symmetric(10, 14))
                 .outer_margin(egui::Margin { right: 14, ..Default::default() }))
             .show_inside(ui, |ui| self.sidebar(ui, shared));
         egui::CentralPanel::default().frame(egui::Frame::new()).show_inside(ui, |ui| {
@@ -1407,16 +1407,15 @@ impl Page for Gallery {
 /// Clickable sidebar row (left-aligned text, subtle counter on the right).
 fn sidebar_row(ui: &mut egui::Ui, label: &str, count: Option<i64>, selected: bool) -> egui::Response {
     let t = theme();
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         if selected {
-            painter.rect_filled(rect, 5.0, t.accent);
+            painter.rect_filled(rect, 9.0, t.accent.gamma_multiply(if t.dark { 0.2 } else { 0.13 }));
         } else if response.hovered() {
-            painter.rect_filled(rect, 5.0, t.panel_2);
+            painter.rect_filled(rect, 9.0, t.panel_2);
         }
-        let color = if selected { if t.dark { egui::Color32::from_rgb(0x07, 0x10, 0x19) } else { egui::Color32::WHITE } }
-                    else { t.text };
+        let color = if selected { t.accent } else { t.text };
         let font = egui::FontId::proportional(14.0);
         painter.text(rect.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, label, font.clone(), color);
         if let Some(count) = count {

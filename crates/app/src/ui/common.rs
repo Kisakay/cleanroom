@@ -36,16 +36,26 @@ const fn hex(value: u32) -> Color32 {
     Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
 }
 
+// The dashboard's and the website's teal, so the desktop app, the web and the phone look like one product.
 pub const DARK: Theme = Theme {
-    bg: hex(0x11151c), panel: hex(0x181e27), panel_2: hex(0x202834), text: hex(0xeef3f8), muted: hex(0x99a7b5),
-    accent: hex(0x57b6ff), accent_active: hex(0x77c5ff), success: hex(0x65d49a), danger: hex(0xff7b86),
-    gold: hex(0xffc857), log_bg: hex(0x0e131a), dark: true,
+    bg: hex(0x0e1413), panel: hex(0x151d1c), panel_2: hex(0x1f2a28), text: hex(0xe9f2ef), muted: hex(0x93a6a1),
+    accent: hex(0x4cc7ab), accent_active: hex(0x6fd8bf), success: hex(0x65d49a), danger: hex(0xff7b86),
+    gold: hex(0xffc857), log_bg: hex(0x0b100f), dark: true,
 };
 pub const LIGHT: Theme = Theme {
-    bg: hex(0xf3f5f8), panel: hex(0xffffff), panel_2: hex(0xe4e9f0), text: hex(0x17202b), muted: hex(0x5b6877),
-    accent: hex(0x1f74d6), accent_active: hex(0x3a8ae6), success: hex(0x1d8f55), danger: hex(0xcc3b4a),
-    gold: hex(0xb67d00), log_bg: hex(0xeef1f5), dark: false,
+    bg: hex(0xf2f5f4), panel: hex(0xffffff), panel_2: hex(0xe3ebe8), text: hex(0x14201d), muted: hex(0x5a6b66),
+    accent: hex(0x0f6b5c), accent_active: hex(0x14806e), success: hex(0x1d8f55), danger: hex(0xcc3b4a),
+    gold: hex(0xb67d00), log_bg: hex(0xedf2f0), dark: false,
 };
+
+/// Corner radius of buttons and fields; cards and windows are rounder.
+pub const RADIUS: u8 = 10;
+pub const CARD_RADIUS: u8 = 16;
+
+/// Text on an accent fill.
+pub fn on_accent() -> Color32 {
+    if theme().dark { hex(0x05211b) } else { Color32::WHITE }
+}
 
 /// The theme is read at startup; a change takes effect on the next launch.
 pub fn theme() -> &'static Theme {
@@ -70,11 +80,33 @@ pub fn apply_style(ctx: &egui::Context) {
     visuals.widgets.inactive.weak_bg_fill = t.panel_2;
     visuals.widgets.hovered.weak_bg_fill = t.panel_2.gamma_multiply(1.3);
     visuals.widgets.active.weak_bg_fill = t.accent.gamma_multiply(0.5);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, t.accent);
+    // Rounded everywhere, without hard outlines: shape comes from fills, a hovered widget gets a soft accent edge.
+    for widget in [&mut visuals.widgets.noninteractive, &mut visuals.widgets.inactive, &mut visuals.widgets.hovered,
+                   &mut visuals.widgets.active, &mut visuals.widgets.open] {
+        // Fields and check boxes: gently rounded (a check box with the buttons' radius would turn into a dot).
+        widget.corner_radius = egui::CornerRadius::same(6);
+    }
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, t.accent.gamma_multiply(0.55));
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, t.accent);
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, t.panel_2);
+    visuals.window_corner_radius = egui::CornerRadius::same(CARD_RADIUS);
+    visuals.menu_corner_radius = egui::CornerRadius::same(12);
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, t.panel_2);
+    visuals.window_shadow = egui::epaint::Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(90) };
+    visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(70) };
     ctx.set_visuals(visuals);
     ctx.style_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 7.0);
-        style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+        style.spacing.item_spacing = egui::vec2(10.0, 9.0);
+        style.spacing.button_padding = egui::vec2(16.0, 8.0);
+        style.spacing.interact_size.y = 34.0;
+        style.spacing.icon_width = 18.0;
+        style.spacing.icon_width_inner = 10.0;
+        style.spacing.window_margin = egui::Margin::same(18);
+        style.spacing.menu_margin = egui::Margin::same(10);
+        style.spacing.scroll = egui::style::ScrollStyle::floating();
+        style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.5));
         style.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
         style.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(26.0));
         style.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(11.5));
@@ -782,37 +814,38 @@ impl Dialogs {
 // --------------------------------------------------------------------------- widgets
 
 pub fn accent_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let t = theme();
-    let fg = if t.dark { hex(0x071019) } else { Color32::WHITE };
-    ui.add(egui::Button::new(RichText::new(text).strong().color(fg)).fill(t.accent).min_size(egui::vec2(0.0, 34.0)))
+    accent_button_enabled(ui, true, text)
 }
 
 pub fn accent_button_enabled(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
-    let t = theme();
-    let fg = if t.dark { hex(0x071019) } else { Color32::WHITE };
-    ui.add_enabled(enabled, egui::Button::new(RichText::new(text).strong().color(fg)).fill(t.accent)
-        .min_size(egui::vec2(0.0, 34.0)))
+    ui.add_enabled(enabled, egui::Button::new(RichText::new(text).strong().color(on_accent())).fill(theme().accent)
+        .corner_radius(RADIUS).min_size(egui::vec2(0.0, 36.0)))
 }
 
 pub fn soft_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(text).fill(theme().panel_2).min_size(egui::vec2(0.0, 32.0)))
+    soft_button_enabled(ui, true, text)
 }
 
 pub fn soft_button_enabled(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
-    ui.add_enabled(enabled, egui::Button::new(text).fill(theme().panel_2).min_size(egui::vec2(0.0, 32.0)))
+    ui.add_enabled(enabled, egui::Button::new(text).fill(theme().panel_2).corner_radius(RADIUS)
+        .min_size(egui::vec2(0.0, 36.0)))
 }
 
 pub fn danger_button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
     let fill = if theme().dark { hex(0x4a2a30) } else { hex(0xf6d5d9) };
-    ui.add_enabled(enabled, egui::Button::new(text).fill(fill).min_size(egui::vec2(0.0, 32.0)))
+    ui.add_enabled(enabled, egui::Button::new(text).fill(fill).corner_radius(RADIUS).min_size(egui::vec2(0.0, 36.0)))
 }
 
-/// Page card (PANEL background, margins).
+/// Page card: a rounded panel with a hairline edge and a soft shadow.
 pub fn card<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let t = theme();
     let response = egui::Frame::new()
-        .fill(theme().panel)
-        .inner_margin(egui::Margin::symmetric(22, 18))
-        .corner_radius(8.0)
+        .fill(t.panel)
+        .stroke(egui::Stroke::new(1.0_f32, t.panel_2))
+        .inner_margin(egui::Margin::symmetric(24, 20))
+        .corner_radius(CARD_RADIUS)
+        .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0,
+                                       color: Color32::from_black_alpha(if t.dark { 60 } else { 18 }) })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             content(ui)
@@ -1175,4 +1208,24 @@ pub fn int(value: &Value, key: &str) -> u64 {
 pub fn text_list(value: &Value, key: &str) -> Vec<String> {
     value.get(key).and_then(Value::as_array).into_iter().flatten()
         .filter_map(|v| v.as_str().map(str::to_string)).collect()
+}
+
+/// A sidebar entry: a rounded pill, tinted with the accent when selected, softly lit when hovered.
+pub fn nav_pill(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let t = theme();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if selected {
+            painter.rect_filled(rect, 12.0, t.accent.gamma_multiply(if t.dark { 0.18 } else { 0.12 }));
+            let bar = egui::Rect::from_min_size(rect.left_top() + egui::vec2(0.0, 10.0), egui::vec2(3.0, rect.height() - 20.0));
+            painter.rect_filled(bar, 2.0, t.accent);
+        } else if response.hovered() {
+            painter.rect_filled(rect, 12.0, t.panel_2);
+        }
+        let color = if selected { t.accent } else { t.text };
+        let font = egui::FontId::proportional(15.0);
+        painter.text(rect.left_center() + egui::vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, label, font, color);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

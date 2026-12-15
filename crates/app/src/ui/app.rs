@@ -466,19 +466,19 @@ impl Cleanroom {
         egui::SidePanel::left("navigation")
             .exact_width(210.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::symmetric(14, 20)))
+            .frame(egui::Frame::new().fill(t.panel).inner_margin(egui::Margin::symmetric(14, 22)))
+            .show_separator_line(false)
             .show(ctx, |ui| {
-                ui.label(RichText::new("Cleanroom").strong().size(24.0));
-                ui.label(RichText::new("LOCAL PHOTOS").strong().size(10.0).color(t.accent));
-                ui.add_space(14.0);
+                // The brand as on the website and the dashboard: "clean" and an accent "room".
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(RichText::new("clean").strong().size(25.0));
+                    ui.label(RichText::new("room").strong().size(25.0).color(t.accent));
+                });
+                ui.label(RichText::new("YOUR PHOTOS, AT HOME").strong().size(9.5).color(t.muted));
+                ui.add_space(18.0);
                 for (index, label) in PAGES.iter().enumerate() {
-                    let selected = index == self.page;
-                    let text = RichText::new(*label).size(15.0).color(if selected { t.accent } else { t.text });
-                    let button = egui::Button::new(text)
-                        .fill(if selected { t.panel_2 } else { t.panel })
-                        .min_size(egui::vec2(ui.available_width(), 42.0))
-                        .stroke(egui::Stroke::NONE);
-                    if ui.add(button).clicked() {
+                    if common::nav_pill(ui, label, index == self.page).clicked() {
                         self.show_page(index);
                     }
                 }

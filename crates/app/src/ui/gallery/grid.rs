@@ -11,7 +11,7 @@ const HEADER_HEIGHT: f32 = 46.0;
 const GAP: f32 = 12.0;
 const PADDING: f32 = 7.0;
 const CAPTION_HEIGHT: f32 = 26.0;
-const SELECTED: Color32 = Color32::from_rgb(0x2d, 0x5b, 0x80);
+const SELECTED: Color32 = Color32::from_rgb(0x1d, 0x4a, 0x42);
 const PICTURE_BG: Color32 = Color32::from_rgb(0x0b, 0x0f, 0x14);
 
 /// Grid row: a day header or a run of thumbnails [start, end).
@@ -183,19 +183,21 @@ fn draw_card(ui: &mut egui::Ui, rect: Rect, item: &MediaItem, texture: Option<&e
         return response;
     }
     let painter = ui.painter();
-    painter.rect_filled(rect, 6.0, if selected { SELECTED } else { t.panel });
-    if response.hovered() && !selected {
-        painter.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, t.accent.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+    painter.rect_filled(rect, 12.0, if selected { SELECTED } else { t.panel });
+    if selected {
+        painter.rect_stroke(rect, 12.0, Stroke::new(2.0_f32, t.accent), egui::StrokeKind::Inside);
+    } else if response.hovered() {
+        painter.rect_stroke(rect, 12.0, Stroke::new(1.0_f32, t.accent.gamma_multiply(0.5)), egui::StrokeKind::Inside);
     }
     let picture = Rect::from_min_size(rect.min + egui::vec2(PADDING, PADDING),
                                       egui::vec2(rect.width() - PADDING * 2.0, thumb_width * 0.75));
-    painter.rect_filled(picture, 3.0, PICTURE_BG);
+    painter.rect_filled(picture, 9.0, PICTURE_BG);
     match texture {
         Some(texture) => {
             let size = texture.size_vec2();
             let scale = (picture.width() / size.x).min(picture.height() / size.y);
             let shown = Rect::from_center_size(picture.center(), size * scale);
-            painter.image(texture.id(), shown, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            egui::Image::from_texture(texture).corner_radius(9.0).paint_at(ui, shown);
         }
         None => draw_placeholder(painter, picture.center(), item.is_video()),
     }
