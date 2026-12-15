@@ -119,7 +119,8 @@ fun Zoomable(onZoomed: (Boolean) -> Unit, onTap: () -> Unit, content: @Composabl
 @Composable
 fun VideoPlayer(item: MediaItem, showControls: Boolean, onZoomed: (Boolean) -> Unit, onTap: () -> Unit) {
     val url by produceState<String?>(null, item.path) { value = runCatching { Api.playable(item) }.getOrNull() }
-    val player = remember { MediaPlayer() }
+    // One player per address: created once the relay's URL is known, released when it changes or the page goes.
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var ready by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableIntStateOf(0) }
@@ -130,32 +131,40 @@ fun VideoPlayer(item: MediaItem, showControls: Boolean, onZoomed: (Boolean) -> U
 
     DisposableEffect(url) {
         val source = url
-        if (source != null) {
-            player.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                                          .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
-            player.setOnPreparedListener {
+        if (source == null) return@DisposableEffect onDispose {}
+        val created = MediaPlayer()
+        runCatching {
+            created.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                                           .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
+            created.setOnPreparedListener {
                 duration = it.duration
                 ready = true
                 it.start()
                 playing = true
             }
-            player.setOnVideoSizeChangedListener { _, w, h -> if (w > 0 && h > 0) ratio = w.toFloat() / h }
-            player.setOnCompletionListener { playing = false }
-            player.setOnErrorListener { _, what, extra ->
+            created.setOnVideoSizeChangedListener { _, w, h -> if (w > 0 && h > 0) ratio = w.toFloat() / h }
+            created.setOnCompletionListener { playing = false }
+            created.setOnErrorListener { _, what, extra ->
                 error = "This video cannot be played here ($what, $extra)"
+                playing = false
                 true
             }
-            runCatching {
-                player.setDataSource(source)
-                surface?.let { player.setSurface(it) }
-                player.prepareAsync()
-            }.onFailure { error = it.message }
+            created.setDataSource(source)
+            surface?.let { created.setSurface(it) }
+            created.prepareAsync()
+        }.onFailure { error = it.message ?: "This video cannot be played here" }
+        player = created
+        onDispose {
+            playing = false
+            ready = false
+            player = null
+            runCatching { created.release() }
         }
-        onDispose { player.release(); surface?.release() }
     }
-    LaunchedEffect(playing) {
+    DisposableEffect(Unit) { onDispose { surface?.release() } }
+    LaunchedEffect(playing, player) {
         while (playing) {
-            position = runCatching { player.currentPosition }.getOrDefault(position)
+            position = runCatching { player?.currentPosition }.getOrNull() ?: position
             delay(250)
         }
     }
@@ -168,11 +177,11 @@ fun VideoPlayer(item: MediaItem, showControls: Boolean, onZoomed: (Boolean) -> U
                         override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
                             val created = Surface(texture)
                             surface = created
-                            runCatching { player.setSurface(created) }
+                            runCatching { player?.setSurface(created) }
                         }
                         override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {}
                         override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                            runCatching { player.setSurface(null) }
+                            runCatching { player?.setSurface(null) }
                             return true
                         }
                         override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
@@ -187,12 +196,15 @@ fun VideoPlayer(item: MediaItem, showControls: Boolean, onZoomed: (Boolean) -> U
                     .padding(start = 8.dp, end = 16.dp, bottom = 96.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = {
-                    if (playing) { player.pause(); playing = false } else { player.start(); playing = true }
+                    val current = player
+                    if (current != null) runCatching {
+                        if (playing) { current.pause(); playing = false } else { current.start(); playing = true }
+                    }
                 }) { Text(if (playing) "❚❚" else "▶", color = Color.White, style = MaterialTheme.typography.titleLarge) }
                 Slider(value = if (duration > 0) position.toFloat() / duration else 0f, modifier = Modifier.weight(1f),
                        onValueChange = { fraction ->
                            position = (fraction * duration).toInt()
-                           player.seekTo(position)
+                           runCatching { player?.seekTo(position) }
                        })
                 Text(" ${clock(position)} / ${clock(duration)}", color = Color.White,
                      style = MaterialTheme.typography.bodySmall)
