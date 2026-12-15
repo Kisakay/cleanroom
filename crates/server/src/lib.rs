@@ -6,6 +6,7 @@
 pub mod ai;
 pub mod albums;
 pub mod apps;
+pub mod tiles;
 pub mod faces;
 pub mod media;
 pub mod places;
@@ -132,6 +133,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/media/preview", get(media::preview))
         .route("/api/v1/media/original", get(media::original))
         .route("/api/v1/apps/android", get(apps::android))
+        .route("/api/v1/tiles/{z}/{x}/{y}", get(tiles::tile))
         .route("/api/v1/apps/android/apk", get(apps::android_apk))
         .route("/api/v1/media/details", get(media::details))
         .route("/api/v1/media/update", post(media::update))
@@ -211,7 +213,7 @@ pub(crate) async fn security_headers(mut response: Response) -> Response {
         // writes into index.html is an inline module script.
         (header::CONTENT_SECURITY_POLICY,
          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
-          img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
+          img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }

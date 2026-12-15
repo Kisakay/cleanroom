@@ -323,8 +323,10 @@ cargo run -p cleanroom-server -- --library /path/to/library --web crates/web/dis
 
 Open the server address in a browser and sign in: library counters, live job progress, a job launcher and the
 gallery. The Map page places photos by their GPS tags on an OpenStreetMap map, one point per group of photos taken
-nearby (Leaflet, shipped with the dashboard; the map tiles come from OpenStreetMap, which sees the areas viewed,
-never the photos). The browser session is an HttpOnly cookie that page scripts cannot read; the dashboard is served with a
+nearby (Leaflet, shipped with the dashboard). The map tiles come through the server, which fetches each one once
+from OpenStreetMap (or from the `{z}/{x}/{y}` URL in `$CLEANROOM_MAP_TILES`) and keeps it in
+`.cleanroom/tiles`: the tile server sees neither the browsers nor the areas they look at, and viewed areas work
+offline. The browser session is an HttpOnly cookie that page scripts cannot read; the dashboard is served with a
 strict Content-Security-Policy.
 
 ### Connecting from another computer

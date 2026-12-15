@@ -30,6 +30,8 @@ cleanroom-vault = { path = "../vault" }
 libc.workspace = true
 chrono.workspace = true
 rustls.workspace = true
+reqwest.workspace = true
+webpki-roots.workspace = true
 axum-server.workspace = true
 tower-http.workspace = true
 tower.workspace = true

@@ -311,8 +311,11 @@ installer). Tried end to end on an emulator and a phone over WireGuard. Remainin
 
 Done on `next`: a Map page places photos by their EXIF GPS coordinates on an OpenStreetMap map. Points are groups of
 photos taken nearby, regrouped at each zoom level, with the newest photo as thumbnail and the count; a point opens
-its photos in the viewer. Photos of locked albums are left out. Remaining: the desktop app, and a choice of tile
-server (or offline tiles) for those who do not want OpenStreetMap to see which areas they view.
+its photos in the viewer. Photos of locked albums are left out. The dashboard and the phone get their tiles from
+the server (`/api/v1/tiles`), which fetches each one once from OpenStreetMap or from `$CLEANROOM_MAP_TILES`, keeps
+it on disk (offline afterwards) and refreshes it after 30 days: the tile server never sees the devices or the
+areas they look at. The desktop app's map is a page opened in the browser, after a warning, with OpenStreetMap's
+tiles. Remaining: that page through a server when one is in use.
 
 ## Encrypted vault
 

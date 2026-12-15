@@ -99,3 +99,41 @@ async fn the_android_app_is_published_with_its_hash() {
     assert_eq!(content_type, "application/vnd.android.package-archive");
     assert_eq!(send(&router, "GET", "/api/v1/apps/android/apk", None, None).await.0, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn map_tiles_come_through_the_server_and_are_kept() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    // A tile server that counts its visitors.
+    let visits = Arc::new(AtomicUsize::new(0));
+    let counter = visits.clone();
+    let upstream = axum::Router::new().route("/{z}/{x}/{y}", axum::routing::get(move || {
+        let counter = counter.clone();
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            b"\x89PNG not really".to_vec()
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    std::env::set_var("CLEANROOM_MAP_TILES", format!("http://127.0.0.1:{port}/{{z}}/{{x}}/{{y}}.png"));
+
+    let env = Env::new();
+    let (state, router) = app(&env.library).await;
+    let token = owner_token(&router, &state).await;
+    let (code, content_type, body) = send(&router, "GET", "/api/v1/tiles/3/4/2.png", Some(&token), None).await;
+    assert_eq!((code, content_type.as_str(), body.as_slice()), (StatusCode::OK, "image/png", &b"\x89PNG not really"[..]));
+    assert!(env.library.join(".cleanroom/tiles/3/4/2.png").is_file());
+    // Asked again: from the disk.
+    assert_eq!(send(&router, "GET", "/api/v1/tiles/3/4/2", Some(&token), None).await.0, StatusCode::OK);
+    assert_eq!(visits.load(Ordering::SeqCst), 1);
+    // Outside the world, or without a session: refused before any fetch.
+    assert_eq!(send(&router, "GET", "/api/v1/tiles/3/8/0", Some(&token), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(&router, "GET", "/api/v1/tiles/3/1/1", None, None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(visits.load(Ordering::SeqCst), 1);
+    // The tile server out of reach: a tile never fetched is a 502.
+    std::env::set_var("CLEANROOM_MAP_TILES", "http://127.0.0.1:9/{z}/{x}/{y}.png");
+    assert_eq!(send(&router, "GET", "/api/v1/tiles/3/1/1", Some(&token), None).await.0, StatusCode::BAD_GATEWAY);
+    assert_eq!(send(&router, "GET", "/api/v1/tiles/3/4/2", Some(&token), None).await.0, StatusCode::OK);
+}
