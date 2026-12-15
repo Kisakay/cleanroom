@@ -12,16 +12,20 @@ fn fuse() -> bool {
         && std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("fusermount3").exists()))
 }
 
-/// A minimal HTTP/1.1 client: (status, body).
+/// A minimal HTTP/1.1 client: (status, body), or status 0 when nothing listens (the server switches between its
+/// sealed and unlocked modes).
 fn http(port: u16, method: &str, path: &str, body: Option<&str>, token: Option<&str>) -> (u16, String) {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else { return (0, String::new()) };
     stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     let body = body.unwrap_or("");
     let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
-    write!(stream, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\n\
-                    {auth}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let request = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+                           Content-Type: application/json\r\n{auth}Content-Length: {}\r\n\r\n{body}", body.len());
     let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
+    if stream.write_all(request.as_bytes()).is_err() || stream.read_to_string(&mut response).is_err() {
+        // Cut while the server changes mode.
+        return (0, String::new());
+    }
     let status = response.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
     let body = response.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
     // Chunked bodies: keep the JSON between the first '{' and the last '}'.
@@ -35,11 +39,9 @@ fn http(port: u16, method: &str, path: &str, body: Option<&str>, token: Option<&
 fn wait_until(port: u16, mut ready: impl FnMut(&str) -> bool) {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(60) {
-        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            let (status, body) = http(port, "GET", "/api/v1/vault/status", None, None);
-            if status == 200 && ready(&body) {
-                return;
-            }
+        let (status, body) = http(port, "GET", "/api/v1/vault/status", None, None);
+        if status == 200 && ready(&body) {
+            return;
         }
         std::thread::sleep(Duration::from_millis(200));
     }
