@@ -298,6 +298,13 @@ Group the people in your library, name them, and use them everywhere: filters, s
 Catalogue changes: `faces(id, sha, box, landmarks, quality, embedding BLOB, person_id, state)` and
 `people(id, name, cover_face_id, hidden)`.
 
+## Map
+
+Done on `next`: a Map page places photos by their EXIF GPS coordinates on an OpenStreetMap map. Points are groups of
+photos taken nearby, regrouped at each zoom level, with the newest photo as thumbnail and the count; a point opens
+its photos in the viewer. Photos of locked albums are left out. Remaining: the desktop app, and a choice of tile
+server (or offline tiles) for those who do not want OpenStreetMap to see which areas they view.
+
 ## Encrypted vault
 
 Done on `next`: a library can be kept in a vault whose only plaintext is a FUSE mount in RAM. A 24-word BIP-39

@@ -101,3 +101,13 @@ main textarea { width: 100%; font: inherit; padding: .5rem; border: 1px solid va
   background: var(--bg); color: var(--text); resize: vertical; }
 label.check { display: inline-flex; align-items: center; gap: .45rem; margin: 0; }
 label.check input { width: auto; margin: 0; }
+
+/* Map */
+/* isolation keeps Leaflet's own z-indexes under the viewer and menus. */
+#map { position: relative; z-index: 0; isolation: isolate; height: 65vh; min-height: 320px; border-radius: 12px; border: 1px solid var(--line); margin: 1rem 0 .5rem; }
+.place-icon { background: none; border: none; }
+.place { position: relative; width: 100%; height: 100%; }
+.place img { width: 100%; height: 100%; object-fit: cover; border-radius: 10px; border: 2px solid #fff;
+             box-shadow: 0 2px 6px rgba(0, 0, 0, .35); background: var(--line); }
+.place span { position: absolute; right: -6px; top: -6px; min-width: 1.4em; padding: 0 .35em; border-radius: 1em;
+              background: var(--accent, #0f6b5c); color: #fff; font: 600 12px/1.6 system-ui, sans-serif; text-align: center; }

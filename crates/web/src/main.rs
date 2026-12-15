@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use cleanroom_api::{
-    AiStatus, Album, ApiError, AuditEntry, FaceStatus, LabelCount, MediaDetails, Person, SearchResults, SensitiveStatus, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
+    AiStatus, Album, ApiError, AuditEntry, FaceStatus, LabelCount, MediaDetails, Person, SearchResults, SensitiveStatus, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Place, Progress, Share,
     SharedAlbum,
 };
 use gloo_net::http::{Request, Response};
@@ -89,6 +89,7 @@ enum Page {
     Gallery,
     Albums,
     People,
+    Map,
     Filters,
     Review,
     Storage,
@@ -206,7 +207,7 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
     view! {
         <header>
             <div class="brand">"clean"<span>"room"</span></div>
-            <nav>{tab(Page::Dashboard, "Dashboard")}{tab(Page::Gallery, "Gallery")}{tab(Page::Albums, "Albums")}{tab(Page::People, "People")}{tab(Page::Filters, "Filters")}{tab(Page::Review, "Review")}{tab(Page::Storage, "Storage")}
+            <nav>{tab(Page::Dashboard, "Dashboard")}{tab(Page::Gallery, "Gallery")}{tab(Page::Albums, "Albums")}{tab(Page::People, "People")}{tab(Page::Map, "Map")}{tab(Page::Filters, "Filters")}{tab(Page::Review, "Review")}{tab(Page::Storage, "Storage")}
                 {move || me.get().is_some_and(|m| m.scopes.contains(&Scope::Admin)).then(|| tab(Page::Admin, "Admin"))}</nav>
             <span class="muted">{move || me.get().map(|m| m.user.username).unwrap_or_default()}</span>
             <button class="secondary" on:click=sign_out>"Sign out"</button>
@@ -217,6 +218,7 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
                 Page::Gallery => view! { <Gallery /> }.into_any(),
                 Page::Albums => view! { <Albums /> }.into_any(),
                 Page::People => view! { <People /> }.into_any(),
+                Page::Map => view! { <MapPage /> }.into_any(),
                 Page::Filters => view! { <Filters /> }.into_any(),
                 Page::Review => view! { <Review /> }.into_any(),
                 Page::Storage => view! { <StoragePage /> }.into_any(),
@@ -1832,6 +1834,164 @@ fn VaultLock() -> impl IntoView {
                 </div>
                 <button on:click=lock>"Lock now"</button>
             </section>
+        })}
+    }
+}
+
+// --------------------------------------------------------------------------- map
+
+// A thin bridge to Leaflet (crates/web/vendor/leaflet), loaded by index.html. Markers are built with DOM calls,
+// never from HTML strings, so no path can inject markup.
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+let map = null, layer = null, pick = null;
+export function map_open(element, on_move, on_pick) {
+    map_close();
+    map = L.map(element, { worldCopyJump: true, minZoom: 2 }).setView([30, 0], 2);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        // The tile servers ask for a referrer; the dashboard sends none elsewhere.
+        referrerPolicy: 'strict-origin-when-cross-origin',
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
+    }).addTo(map);
+    layer = L.layerGroup().addTo(map);
+    pick = on_pick;
+    map.on('moveend', () => on_move(map.getZoom()));
+}
+export function map_show(places, fit) {
+    if (!map) return;
+    layer.clearLayers();
+    places.forEach((p, i) => {
+        const size = Math.round(Math.min(76, 40 + Math.log2(p.count) * 6));
+        const box = document.createElement('div');
+        box.className = 'place';
+        const img = document.createElement('img');
+        img.src = p.thumb;
+        img.alt = '';
+        const badge = document.createElement('span');
+        badge.textContent = p.count;
+        box.append(img, badge);
+        const icon = L.divIcon({ html: box, className: 'place-icon', iconSize: [size, size] });
+        L.marker([p.lat, p.lon], { icon, title: p.title, keyboard: true }).on('click', () => {
+            pick(i);
+            setTimeout(() => document.getElementById('place-photos')?.scrollIntoView({ behavior: 'smooth' }), 50);
+        }).addTo(layer);
+    });
+    if (fit && places.length) {
+        map.fitBounds(places.map(p => [p.lat, p.lon]), { padding: [40, 40], maxZoom: 12 });
+    }
+}
+export function map_close() {
+    if (map) {
+        map.remove();
+        map = null;
+        layer = null;
+        pick = null;
+    }
+}
+"#)]
+extern "C" {
+    fn map_open(element: &wasm_bindgen::JsValue, on_move: &Closure<dyn Fn(u32)>, on_pick: &Closure<dyn Fn(u32)>);
+    fn map_show(places: &wasm_bindgen::JsValue, fit: bool);
+    fn map_close();
+}
+
+fn date_span(first: &Option<String>, last: &Option<String>) -> String {
+    let day = |d: &String| d.get(..10).unwrap_or(d).to_string();
+    match (first, last) {
+        (Some(f), Some(l)) if day(f) == day(l) => day(f),
+        (Some(f), Some(l)) => format!("{} → {}", day(f), day(l)),
+        _ => String::new(),
+    }
+}
+
+/// The world map: one point per group of photos taken nearby; a point opens its photos.
+#[component]
+fn MapPage() -> impl IntoView {
+    let viewer = use_viewer();
+    let blur = use_blur();
+    let places = RwSignal::new(Vec::<Place>::new());
+    let picked = RwSignal::new(None::<Place>);
+    let photos = RwSignal::new(Vec::<MediaItem>::new());
+    let error = RwSignal::new(None::<String>);
+    let fitted = StoredValue::new(false);
+    let node = NodeRef::<leptos::html::Div>::new();
+
+    let load = move |zoom: u32| spawn_local(async move {
+        match get::<Vec<Place>>(&format!("/api/v1/places?zoom={zoom}")).await {
+            Ok(found) => {
+                let fit = !fitted.get_value();
+                fitted.set_value(true);
+                let markers: Vec<serde_json::Value> = found.iter().map(|p| serde_json::json!({
+                    "lat": p.lat, "lon": p.lon, "count": p.count, "thumb": blur.thumbnail(&p.cover),
+                    "title": format!("{} photos {}", p.count, date_span(&p.first, &p.last)),
+                })).collect();
+                places.set(found);
+                if let Ok(value) = js_sys::JSON::parse(&serde_json::Value::Array(markers).to_string()) {
+                    map_show(&value, fit);
+                }
+            }
+            Err(message) => error.set(Some(message)),
+        }
+    });
+    let pick = move |index: usize| {
+        let Some(place) = places.with_untracked(|p| p.get(index).cloned()) else { return };
+        picked.set(Some(place.clone()));
+        photos.set(Vec::new());
+        spawn_local(async move {
+            let url = format!("/api/v1/places/photos?south={}&west={}&north={}&east={}&limit=500",
+                              place.south, place.west, place.north, place.east);
+            match get::<MediaPage>(&url).await {
+                Ok(page) => photos.set(page.items),
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
+
+    let callbacks = StoredValue::new_local(None::<(Closure<dyn Fn(u32)>, Closure<dyn Fn(u32)>)>);
+    Effect::new(move |_| {
+        let Some(element) = node.get() else { return };
+        if callbacks.with_value(Option::is_some) {
+            return;
+        }
+        let on_move = Closure::<dyn Fn(u32)>::new(move |zoom: u32| load(zoom));
+        let on_pick = Closure::<dyn Fn(u32)>::new(move |index: u32| pick(index as usize));
+        map_open(&element.into(), &on_move, &on_pick);
+        callbacks.set_value(Some((on_move, on_pick)));
+        load(2);
+    });
+    on_cleanup(map_close);
+
+    view! {
+        <h1>"Map"</h1>
+        <p class="muted">"Where your photos were taken, from their GPS tags. Click a point to see its photos. \
+                         The map itself comes from OpenStreetMap, which sees the areas you look at, never your photos."</p>
+        {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+        <div id="map" node_ref=node></div>
+        <p class="muted">{move || {
+            let (groups, total) = places.with(|p| (p.len(), p.iter().map(|x| x.count).sum::<i64>()));
+            format!("{total} photos with a location, in {groups} places at this zoom.")
+        }}</p>
+        {move || picked.get().map(|place| {
+            let when = date_span(&place.first, &place.last);
+            view! {
+                <section class="card" id="place-photos">
+                    <h2>{format!("{} photos here", place.count)} " " <span class="muted">{when}</span></h2>
+                    <div class="grid">
+                        {move || photos.get().into_iter().enumerate().map(|(index, item)| {
+                            let (shown, veiled, hint) = (item.path.clone(), item.path.clone(), item.path.clone());
+                            view! {
+                                <figure>
+                                    <img src=move || blur.thumbnail(&shown) alt="" loading="lazy" style="cursor:zoom-in"
+                                         title=move || blur.hint(&hint)
+                                         on:click=move |_| if blur.hidden(&veiled) { blur.reveal(&veiled) } else {
+                                             viewer.set(Some((photos.get_untracked(), index)))
+                                         } />
+                                </figure>
+                            }
+                        }).collect_view()}
+                    </div>
+                </section>
+            }
         })}
     }
 }
