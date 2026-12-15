@@ -598,10 +598,26 @@ impl Mounted {
         Ok(())
     }
 
+    /// Unmounts and waits for the session to end. Something may hold the mount for a moment (a desktop service
+    /// probing a new mount, a file still being released): the unmount is tried again for a few seconds before
+    /// giving up with `EBUSY`.
     pub fn unmount(mut self) -> std::io::Result<()> {
-        match self.session.take() {
-            Some(session) => session.umount_and_join(),
-            None => Ok(()),
+        let Some(session) = self.session.take() else { return Ok(()) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let status = std::process::Command::new("fusermount3")
+                .arg("-u")
+                .arg(&self.mountpoint)
+                .stderr(std::process::Stdio::null())
+                .status();
+            match status {
+                // Unmounted: the session ends by itself.
+                Ok(status) if status.success() => return session.join(),
+                // No fusermount3 to run: let fuser do it.
+                Err(_) => return session.umount_and_join(),
+                Ok(_) if std::time::Instant::now() >= deadline => return session.umount_and_join(),
+                Ok(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
+            }
         }
     }
 }
