@@ -78,7 +78,12 @@ pub fn serve(root: &Path, mountpoint: &Path) -> Result<()> {
                 Error::Invalid(_) => Failure::Invalid,
                 _ => Failure::Other,
             };
-            send(&mut stdout, &Reply::Failed { kind, message: e.to_string() })?;
+            // The parent rebuilds the error from its kind: send the inner message, not the full text.
+            let message = match &e {
+                Error::Words(inner) | Error::Invalid(inner) => inner.clone(),
+                _ => e.to_string(),
+            };
+            send(&mut stdout, &Reply::Failed { kind, message })?;
             return Ok(());
         }
     };
