@@ -92,3 +92,56 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::rename(&temporary, path)?;
     Ok(())
 }
+
+/// Before TLS on the HTTPS port: a connection that does not start with a TLS handshake is someone typing
+/// `http://`. It gets a redirect to the same address over `https://` instead of a page of ciphertext.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RedirectPlainHttp;
+
+impl<S: Send + 'static> axum_server::accept::Accept<tokio::net::TcpStream, S> for RedirectPlainHttp {
+    type Stream = tokio::net::TcpStream;
+    type Service = S;
+    type Future = std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<(Self::Stream, S)>> + Send>>;
+
+    fn accept(&self, stream: tokio::net::TcpStream, service: S) -> Self::Future {
+        Box::pin(async move {
+            let mut first = [0u8; 1];
+            let peeked = tokio::time::timeout(std::time::Duration::from_secs(10), stream.peek(&mut first)).await;
+            // 0x16: a TLS handshake record.
+            if matches!(peeked, Ok(Ok(1))) && first[0] != 0x16 {
+                redirect(stream).await;
+                return Err(std::io::Error::other("plain HTTP on the HTTPS port, redirected"));
+            }
+            Ok((stream, service))
+        })
+    }
+}
+
+async fn redirect(mut stream: tokio::net::TcpStream) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut head = Vec::new();
+    let mut buffer = [0u8; 1024];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 8192 {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buffer)).await {
+            Ok(Ok(n)) if n > 0 => head.extend_from_slice(&buffer[..n]),
+            _ => break,
+        }
+    }
+    let head = String::from_utf8_lossy(&head);
+    let path = head.split_whitespace().nth(1).filter(|p| p.starts_with('/')).unwrap_or("/");
+    let host = head.lines()
+        .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("host")).map(|(_, v)| v.trim().to_string()))
+        .filter(|h| h.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)));
+    let response = match host {
+        Some(host) => {
+            // Only characters that cannot break the header.
+            let path: String = path.chars().filter(|c| c.is_ascii_graphic()).collect();
+            format!("HTTP/1.1 301 Moved Permanently\r\nLocation: https://{host}{path}\r\nContent-Length: 0\r\n\
+                     Connection: close\r\n\r\n")
+        }
+        None => "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n\
+                 This port speaks HTTPS: use https://\n".to_string(),
+    };
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}

@@ -299,7 +299,12 @@ pub async fn serve_router(app: Router, library: &str, bind: SocketAddr, tls: Opt
                 stopper.graceful_shutdown(Some(Duration::from_secs(10)));
             });
             log::info!("Serving {library} on https://{bind} (certificate SHA-256 {})", tls.fingerprint);
-            axum_server::bind_rustls(bind, axum_server::tls_rustls::RustlsConfig::from_config(tls.config))
+            let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(
+                axum_server::tls_rustls::RustlsConfig::from_config(tls.config),
+            )
+            .acceptor(tls::RedirectPlainHttp);
+            axum_server::bind(bind)
+                .acceptor(acceptor)
                 .handle(handle)
                 .serve(app.into_make_service())
                 .await

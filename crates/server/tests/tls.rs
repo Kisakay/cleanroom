@@ -72,6 +72,21 @@ async fn https_with_post_quantum_key_exchange_on_all_interfaces() {
 
     assert!(connect(&client(&env, &[&rustls::version::TLS12]), port).await.is_err(), "TLS 1.2 is refused");
 
+    // Typing http:// on the HTTPS port: a redirect, not ciphertext.
+    let mut plain = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    plain.write_all(b"GET /gallery?x=1 HTTP/1.1\r\nHost: 10.8.0.10:18751\r\n\r\n").await.unwrap();
+    let mut answer = String::new();
+    plain.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 301"), "{answer}");
+    assert!(answer.contains("Location: https://10.8.0.10:18751/gallery?x=1\r\n"), "{answer}");
+    let mut hostile = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    hostile.write_all(b"GET / HTTP/1.1\r\nHost: evil.example/\r\n\r\n").await.unwrap();
+    let mut answer = String::new();
+    hostile.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 400"), "a host that could break the header is not echoed: {answer}");
+    // And HTTPS still works after them.
+    assert!(connect(&client(&env, &[&rustls::version::TLS13]), port).await.is_ok());
+
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
 }
