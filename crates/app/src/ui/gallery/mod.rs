@@ -402,6 +402,13 @@ impl Gallery {
     /// Reloads the grid from the index; `keep_scroll` keeps the position (after a change).
     fn reload(&mut self, keep_scroll: bool) {
         self.search_edited = None;
+        // Which photos to obscure (sensitive): read again with each reload, cheap.
+        if let (Some(thumbs), Some(library)) = (self.thumbs.as_ref(), self.library.as_ref()) {
+            let blurred = common::Sensitive::load(library);
+            if let Ok(mut sensitive) = thumbs.sensitive.write() {
+                sensitive.blurred = blurred;
+            }
+        }
         let Some(loader) = &self.loader else { return };
         let mut query = Query {
             text: self.search.trim().to_string(),
@@ -582,7 +589,8 @@ impl Gallery {
     fn open_viewer(&mut self, index: usize) {
         let Some(library) = self.library.clone() else { return };
         if !self.items.is_empty() {
-            self.viewer = Some(Viewer::new(self.items.clone(), index.min(self.items.len() - 1), library));
+            let sensitive = self.thumbs.as_ref().map(|t| t.sensitive.clone()).unwrap_or_default();
+            self.viewer = Some(Viewer::new(self.items.clone(), index.min(self.items.len() - 1), library, sensitive));
         }
     }
 

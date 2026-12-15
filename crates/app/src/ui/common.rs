@@ -880,8 +880,38 @@ enum ThumbState {
 }
 
 /// Gallery thumbnails: loaded in the background, kept in memory (~600 at most).
+/// Sensitive photos of the local library: shown obscured until revealed (absolute paths).
+#[derive(Default)]
+pub struct Sensitive {
+    pub blurred: HashSet<PathBuf>,
+    pub revealed: HashSet<PathBuf>,
+}
+
+impl Sensitive {
+    pub fn hidden(&self, path: &Path) -> bool {
+        self.blurred.contains(path) && !self.revealed.contains(path)
+    }
+
+    /// Reads which photos to blur from the catalogue (the detector's ratings and the Sensitive rule).
+    pub fn load(library: &Path) -> HashSet<PathBuf> {
+        cleanroom_core::catalog::sensitive_paths(library, 0.8).into_iter().map(|p| library.join(p)).collect()
+    }
+}
+
+pub type SensitiveSet = Arc<std::sync::RwLock<Sensitive>>;
+
+/// An egui image made unrecognisable.
+pub fn obscure_color(image: &egui::ColorImage) -> egui::ColorImage {
+    let [w, h] = image.size;
+    match image::RgbaImage::from_raw(w as u32, h as u32, image.as_raw().to_vec()) {
+        Some(rgba) => color_image(&imaging::obscure(&rgba)),
+        None => image.clone(),
+    }
+}
+
 pub struct Thumbnails {
     pub library: PathBuf,
+    pub sensitive: SensitiveSet,
     states: HashMap<PathBuf, ThumbState>,
     order: VecDeque<PathBuf>,
     queue: Arc<Mutex<VecDeque<PathBuf>>>,
@@ -899,7 +929,7 @@ impl Thumbnails {
     pub fn new(ctx: &egui::Context, library: &Path) -> Self {
         let (sender, results) = mpsc::channel();
         Self {
-            library: library.to_path_buf(), states: HashMap::new(), order: VecDeque::new(),
+            library: library.to_path_buf(), sensitive: SensitiveSet::default(), states: HashMap::new(), order: VecDeque::new(),
             queue: Arc::new(Mutex::new(VecDeque::new())), results, sender, workers: 3, started: 0,
             stop: Flag::new(), ctx: ctx.clone(),
         }
@@ -908,8 +938,8 @@ impl Thumbnails {
     fn start_workers(&mut self) {
         while self.started < self.workers {
             self.started += 1;
-            let (queue, sender, stop, library, ctx) =
-                (self.queue.clone(), self.sender.clone(), self.stop.clone(), self.library.clone(), self.ctx.clone());
+            let (queue, sender, stop, library, ctx, sensitive) = (self.queue.clone(), self.sender.clone(), self.stop.clone(),
+                                                                  self.library.clone(), self.ctx.clone(), self.sensitive.clone());
             let _ = std::thread::Builder::new().name("cleanroom-thumbs".into()).spawn(move || loop {
                 if stop.is_set() {
                     break;
@@ -922,7 +952,8 @@ impl Thumbnails {
                 let image = std::panic::catch_unwind(|| {
                     let file = thumbnail_file(&library, &path)?;
                     let image = image::open(file).ok()?.to_rgba8();
-                    Some(color_image(&image))
+                    let hidden = sensitive.read().map(|s| s.hidden(&path)).unwrap_or(false);
+                    Some(color_image(&if hidden { imaging::obscure(&image) } else { image }))
                 })
                 .ok()
                 .flatten();

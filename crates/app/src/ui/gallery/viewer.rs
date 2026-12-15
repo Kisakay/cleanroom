@@ -48,10 +48,11 @@ pub(super) struct Viewer {
     details_receiver: Option<Receiver<(String, Details)>>,
     commands: Vec<ViewerCommand>,
     pub open: bool,
+    sensitive: common::SensitiveSet,
 }
 
 impl Viewer {
-    pub fn new(items: Vec<MediaItem>, index: usize, library: PathBuf) -> Self {
+    pub fn new(items: Vec<MediaItem>, index: usize, library: PathBuf, sensitive: common::SensitiveSet) -> Self {
         Self {
             items,
             index,
@@ -71,6 +72,7 @@ impl Viewer {
             details_receiver: None,
             commands: Vec::new(),
             open: true,
+            sensitive,
         }
     }
 
@@ -156,6 +158,8 @@ impl Viewer {
             if path == self.path() {
                 match image {
                     Some(image) => {
+                        let hidden = self.sensitive.read().map(|s| s.hidden(&path)).unwrap_or(false);
+                        let image = if hidden { common::obscure_color(&image) } else { image };
                         self.texture = Some(ctx.load_texture("cleanroom-viewer", image, egui::TextureOptions::LINEAR));
                     }
                     None => self.failed = true,
@@ -228,6 +232,20 @@ impl Viewer {
     /// Shows the window; returns the requests addressed to the gallery.
     pub fn show(&mut self, ctx: &egui::Context, shared: &mut Shared, albums: &[(i64, String, i64)],
                 show_dialogs: bool) -> Vec<ViewerCommand> {
+        // A sensitive photo stays obscured until asked for.
+        let current = self.path();
+        if self.sensitive.read().map(|s| s.hidden(&current)).unwrap_or(false) {
+            egui::Area::new(egui::Id::new("cleanroom-viewer-reveal"))
+                .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -72.0))
+                .show(ctx, |ui| {
+                    if ui.button("Show this sensitive photo").clicked() {
+                        if let Ok(mut sensitive) = self.sensitive.write() {
+                            sensitive.revealed.insert(current.clone());
+                        }
+                        self.needs_load = true;
+                    }
+                });
+        }
         if self.items.is_empty() {
             self.open = false;
             return Vec::new();

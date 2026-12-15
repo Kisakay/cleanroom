@@ -59,16 +59,17 @@ enum Command {
     Connect,
     Load { view: View, offset: i64, generation: u64 },
     Lists,
-    Thumbnail(String),
+    /// A thumbnail, obscured when `true` (a sensitive photo not revealed).
+    Thumbnail(String, bool),
     Face(i64),
-    Preview(String),
+    Preview(String, bool),
     Mark { path: String, favorite: Option<bool>, rating: Option<i64> },
 }
 
 enum Reply {
     Connected(Result<String, String>),
     Items { generation: u64, items: Vec<MediaItem>, total: i64, replace: bool },
-    Lists { labels: Vec<LabelCount>, albums: Vec<Album>, people: Vec<Person> },
+    Lists { labels: Vec<LabelCount>, albums: Vec<Album>, people: Vec<Person>, blurred: HashSet<String> },
     Thumbnail(String, Option<egui::ColorImage>),
     Face(i64, Option<egui::ColorImage>),
     Preview(String, Option<egui::ColorImage>),
@@ -77,7 +78,13 @@ enum Reply {
 }
 
 fn decode(bytes: &[u8]) -> Option<egui::ColorImage> {
+    decode_obscured(bytes, false)
+}
+
+/// Decodes a picture, made unrecognisable when `obscure` (the same way the server blurs).
+fn decode_obscured(bytes: &[u8], obscure: bool) -> Option<egui::ColorImage> {
     let picture = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let picture = if obscure { cleanroom_core::imaging::obscure(&picture) } else { picture };
     let size = [picture.width() as usize, picture.height() as usize];
     Some(egui::ColorImage::from_rgba_unmultiplied(size, picture.as_raw()))
 }
@@ -176,25 +183,34 @@ impl Worker {
                                 Err(error) => Reply::Failed(format!("{error:#}")),
                             },
                             Command::Lists => {
-                                let lists: Result<(Vec<LabelCount>, Vec<Album>, Vec<Person>)> = async {
+                                let lists: Result<(Vec<LabelCount>, Vec<Album>, Vec<Person>, HashSet<String>)> = async {
                                     let labels = with_session!(client, slot, |s| client.labels(&s)).unwrap_or_default();
                                     let albums = with_session!(client, slot, |s| client.albums(&s)).unwrap_or_default();
                                     let people = with_session!(client, slot, |s| client.people(&s)).unwrap_or_default();
-                                    Ok((labels, albums, people))
+                                    // The photos the server's content rules blur.
+                                    let blurred = with_session!(client, slot, |s| client.raw(&s, "GET", "/api/v1/sensitive", None))
+                                        .ok()
+                                        .filter(|(status, _)| *status == 200)
+                                        .and_then(|(_, body)| serde_json::from_slice::<Vec<String>>(&body).ok())
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .collect();
+                                    Ok((labels, albums, people, blurred))
                                 }.await;
                                 match lists {
-                                    Ok((labels, albums, people)) => Reply::Lists {
+                                    Ok((labels, albums, people, blurred)) => Reply::Lists {
                                         labels: labels.into_iter().filter(|l| l.count > 0).collect(),
                                         albums,
                                         people,
+                                        blurred,
                                     },
                                     Err(error) => Reply::Failed(format!("{error:#}")),
                                 }
                             }
-                            Command::Thumbnail(path) => {
+                            Command::Thumbnail(path, obscure) => {
                                 let _permit = gate.acquire().await;
                                 let bytes: Result<Vec<u8>> = async { with_session!(client, slot, |s| client.thumbnail(&s, &path)) }.await;
-                                let picture = bytes.ok().and_then(|b| tokio::task::block_in_place(|| decode(&b)));
+                                let picture = bytes.ok().and_then(|b| tokio::task::block_in_place(|| decode_obscured(&b, obscure)));
                                 Reply::Thumbnail(path, picture)
                             }
                             Command::Face(id) => {
@@ -202,9 +218,9 @@ impl Worker {
                                 let bytes: Result<Vec<u8>> = async { with_session!(client, slot, |s| client.face_thumbnail(&s, id)) }.await;
                                 Reply::Face(id, bytes.ok().and_then(|b| tokio::task::block_in_place(|| decode(&b))))
                             }
-                            Command::Preview(path) => {
+                            Command::Preview(path, obscure) => {
                                 let bytes: Result<Vec<u8>> = async { with_session!(client, slot, |s| client.preview(&s, &path)) }.await;
-                                let picture = bytes.ok().and_then(|b| tokio::task::block_in_place(|| decode(&b)));
+                                let picture = bytes.ok().and_then(|b| tokio::task::block_in_place(|| decode_obscured(&b, obscure)));
                                 Reply::Preview(path, picture)
                             }
                             Command::Mark { path, favorite, rating } => {
@@ -258,6 +274,9 @@ pub struct RemotePage {
     requested: HashSet<String>,
     viewer: Option<usize>,
     preview: Option<(String, egui::TextureHandle)>,
+    /// Sensitive photos, obscured until revealed.
+    blurred: HashSet<String>,
+    revealed: HashSet<String>,
 }
 
 impl Default for RemotePage {
@@ -281,6 +300,8 @@ impl Default for RemotePage {
             requested: HashSet::new(),
             viewer: None,
             preview: None,
+            blurred: HashSet::new(),
+            revealed: HashSet::new(),
         }
     }
 }
@@ -339,7 +360,13 @@ impl RemotePage {
                     self.loading = false;
                 }
                 Reply::Items { .. } => {}
-                Reply::Lists { labels, albums, people } => {
+                Reply::Lists { labels, albums, people, blurred } => {
+                    if blurred != self.blurred {
+                        // Thumbnails already shown may have to be obscured (or no longer).
+                        self.thumbnails.clear();
+                        self.requested.clear();
+                    }
+                    self.blurred = blurred;
                     self.labels = labels;
                     self.albums = albums;
                     self.people = people;
@@ -377,12 +404,16 @@ impl RemotePage {
         }
     }
 
+    fn hidden(&self, path: &str) -> bool {
+        self.blurred.contains(path) && !self.revealed.contains(path)
+    }
+
     fn thumbnail(&mut self, path: &str) -> Option<egui::TextureHandle> {
         if let Some(texture) = self.thumbnails.get(path) {
             return Some(texture.clone());
         }
         if self.requested.insert(path.to_string()) {
-            self.send(Command::Thumbnail(path.to_string()));
+            self.send(Command::Thumbnail(path.to_string(), self.hidden(path)));
         }
         None
     }
@@ -451,7 +482,8 @@ impl RemotePage {
         if let Some(index) = clicked {
             self.viewer = Some(index);
             self.preview = None;
-            self.send(Command::Preview(self.items[index].path.clone()));
+            let path = self.items[index].path.clone();
+            self.send(Command::Preview(path.clone(), self.hidden(&path)));
         }
     }
 
@@ -521,7 +553,8 @@ impl RemotePage {
         if (0..self.items.len() as i64).contains(&next) {
             self.viewer = Some(next as usize);
             self.preview = None;
-            self.send(Command::Preview(self.items[next as usize].path.clone()));
+            let path = self.items[next as usize].path.clone();
+            self.send(Command::Preview(path.clone(), self.hidden(&path)));
         }
     }
 
@@ -575,6 +608,13 @@ impl RemotePage {
                     }
                 }
             });
+            if self.hidden(&item.path) && ui.button("Show this sensitive photo").clicked() {
+                self.revealed.insert(item.path.clone());
+                self.thumbnails.remove(&item.path);
+                self.requested.remove(&item.path);
+                self.preview = None;
+                self.send(Command::Preview(item.path.clone(), false));
+            }
             if ui.button("More like this").clicked() {
                 let path = item.path.clone();
                 self.open(View::Similar(path));
