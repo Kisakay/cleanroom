@@ -58,6 +58,10 @@ fn the_servers_library_is_browsed_from_the_desktop() {
         state.store.add_to_album(album, &["dedup/2023/05/a.jpg".to_string(), "dedup/2024/07/b.jpg".to_string()])
             .await
             .unwrap();
+        // A locked album, and a favourite.
+        let secret = state.store.create_album("Secret", None, None).await.unwrap();
+        state.store.set_album_password(secret, Some("$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA")).await.unwrap();
+        state.store.update_media("dedup/2025/01/c.jpg", Some(true), None).await.unwrap();
         let setup_code = state.setup_code().unwrap();
         let certificate = tls::load(&Certificate::SelfSigned { names: vec!["localhost".into()] }, &env.library).unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -93,6 +97,16 @@ fn the_servers_library_is_browsed_from_the_desktop() {
     harness.get_by_label("Albums").click();
     wait_for(&mut harness, "the albums", |h| shows(h, "Holidays"));
     assert!(shows(&harness, "2 items"));
+
+    // A locked album asks for its password; a wrong one is refused in the window.
+    harness.get_by_label("Secret").click();
+    for _ in 0..3 {
+        harness.step();
+    }
+    wait_for(&mut harness, "the password window", |h| shows(h, "This album is locked: its password"));
+
+    harness.get_by_label("Favourites").click();
+    wait_for(&mut harness, "the favourites", |h| shows(h, "1 of 1"));
 
     // Searching without the AI model says why.
     harness.get_by_label("All photos").click();

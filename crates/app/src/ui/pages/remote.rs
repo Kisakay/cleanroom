@@ -27,6 +27,7 @@ const MAX_TEXTURES: usize = 3000;
 #[derive(Clone, Debug, PartialEq)]
 enum View {
     Timeline,
+    Favourites,
     Search(String),
     Label(String, String),
     Similar(String),
@@ -40,6 +41,7 @@ impl View {
     fn title(&self) -> String {
         match self {
             View::Timeline => "All photos".into(),
+            View::Favourites => "Favourites".into(),
             View::Search(text) => format!("“{text}”"),
             View::Label(_, name) => name.clone(),
             View::Similar(_) => "More like this".into(),
@@ -51,7 +53,7 @@ impl View {
     }
 
     fn pages(&self) -> bool {
-        matches!(self, View::Timeline | View::Album(..) | View::Person(..))
+        matches!(self, View::Timeline | View::Favourites | View::Album(..) | View::Person(..))
     }
 }
 
@@ -64,6 +66,11 @@ enum Command {
     Face(i64),
     Preview(String, bool),
     Mark { path: String, favorite: Option<bool>, rating: Option<i64> },
+    /// Who is in a photo.
+    Details(String),
+    /// Adds a photo to an album, or (`album: None`) to a new album called `name`.
+    AddToAlbum { album: Option<i64>, name: String, path: String },
+    Unlock { id: i64, name: String, password: String },
 }
 
 enum Reply {
@@ -74,7 +81,18 @@ enum Reply {
     Face(i64, Option<egui::ColorImage>),
     Preview(String, Option<egui::ColorImage>),
     Marked(MediaItem),
+    People(String, Vec<String>),
+    Done(String),
+    Unlocked(i64, String),
     Failed(String),
+}
+
+/// A path or name for a query string.
+fn encode(value: &str) -> String {
+    value.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect()
 }
 
 fn decode(bytes: &[u8]) -> Option<egui::ColorImage> {
@@ -126,6 +144,11 @@ async fn load(client: &Client, slot: &tokio::sync::Mutex<Option<SessionToken>>, 
     Ok(match view {
         View::Timeline => {
             let query = cleanroom_api::MediaQuery { offset, limit: Some(PAGE), ..Default::default() };
+            let page: MediaPage = with_session!(client, slot, |s| client.media(&s, &query))?;
+            (page.items, page.total)
+        }
+        View::Favourites => {
+            let query = cleanroom_api::MediaQuery { favorite: Some(true), offset, limit: Some(PAGE), ..Default::default() };
             let page: MediaPage = with_session!(client, slot, |s| client.media(&s, &query))?;
             (page.items, page.total)
         }
@@ -223,6 +246,54 @@ impl Worker {
                                 let picture = bytes.ok().and_then(|b| tokio::task::block_in_place(|| decode_obscured(&b, obscure)));
                                 Reply::Preview(path, picture)
                             }
+                            Command::Details(path) => {
+                                let url = format!("/api/v1/media/details?path={}", encode(&path));
+                                let answer: Result<(u16, Vec<u8>)> =
+                                    async { with_session!(client, slot, |s| client.raw(&s, "GET", &url, None)) }.await;
+                                let people = answer.ok().filter(|(status, _)| *status == 200)
+                                    .and_then(|(_, body)| serde_json::from_slice::<cleanroom_api::MediaDetails>(&body).ok())
+                                    .map(|d| d.faces.into_iter().map(|f| f.name.unwrap_or_else(|| "Someone".into())).collect())
+                                    .unwrap_or_default();
+                                Reply::People(path, people)
+                            }
+                            Command::AddToAlbum { album, name, path } => {
+                                let result: Result<String> = async {
+                                    let id = match album {
+                                        Some(id) => id,
+                                        None => {
+                                            let body = serde_json::to_vec(&serde_json::json!({"name": name}))?;
+                                            let (status, bytes) = with_session!(client, slot, |s| client.raw(&s, "POST", "/api/v1/albums", Some(body.clone())))?;
+                                            if !(200..300).contains(&status) {
+                                                return Err(anyhow!("The album could not be created ({status})"));
+                                            }
+                                            serde_json::from_slice::<Album>(&bytes)?.id
+                                        }
+                                    };
+                                    let body = serde_json::to_vec(&serde_json::json!({"paths": [path]}))?;
+                                    let url = format!("/api/v1/albums/{id}/items");
+                                    let (status, _) = with_session!(client, slot, |s| client.raw(&s, "POST", &url, Some(body.clone())))?;
+                                    if !(200..300).contains(&status) {
+                                        return Err(anyhow!("Not added ({status})"));
+                                    }
+                                    Ok(format!("Added to “{name}”."))
+                                }.await;
+                                match result {
+                                    Ok(message) => Reply::Done(message),
+                                    Err(error) => Reply::Failed(format!("{error:#}")),
+                                }
+                            }
+                            Command::Unlock { id, name, password } => {
+                                let body = serde_json::to_vec(&serde_json::json!({"password": password})).unwrap_or_default();
+                                let url = format!("/api/v1/albums/{id}/unlock");
+                                let answer: Result<(u16, Vec<u8>)> =
+                                    async { with_session!(client, slot, |s| client.raw(&s, "POST", &url, Some(body.clone()))) }.await;
+                                match answer {
+                                    Ok((status, _)) if (200..300).contains(&status) => Reply::Unlocked(id, name),
+                                    Ok((401, _)) => Reply::Failed("Wrong password".into()),
+                                    Ok((status, _)) => Reply::Failed(format!("The album stays locked ({status})")),
+                                    Err(error) => Reply::Failed(format!("{error:#}")),
+                                }
+                            }
                             Command::Mark { path, favorite, rating } => {
                                 let marked: Result<MediaItem> =
                                     async { with_session!(client, slot, |s| client.update_media(&s, &path, favorite, rating)) }.await;
@@ -277,6 +348,12 @@ pub struct RemotePage {
     /// Sensitive photos, obscured until revealed.
     blurred: HashSet<String>,
     revealed: HashSet<String>,
+    /// People in the photo shown in the viewer.
+    people_in: Option<(String, Vec<String>)>,
+    new_album: String,
+    note: Option<String>,
+    /// A locked album asking for its password: (id, name, typed password).
+    unlocking: Option<(i64, String, String)>,
 }
 
 impl Default for RemotePage {
@@ -302,6 +379,10 @@ impl Default for RemotePage {
             preview: None,
             blurred: HashSet::new(),
             revealed: HashSet::new(),
+            people_in: None,
+            new_album: String::new(),
+            note: None,
+            unlocking: None,
         }
     }
 }
@@ -391,6 +472,16 @@ impl RemotePage {
                         self.preview = Some((path.clone(), ctx.load_texture(format!("preview-{path}"), picture, egui::TextureOptions::LINEAR)));
                     }
                 }
+                Reply::People(path, people) => self.people_in = Some((path, people)),
+                Reply::Done(message) => {
+                    self.note = Some(message);
+                    self.send(Command::Lists);
+                }
+                Reply::Unlocked(id, name) => {
+                    self.unlocking = None;
+                    self.send(Command::Lists);
+                    self.open(View::Album(id, name));
+                }
                 Reply::Marked(item) => {
                     if let Some(slot) = self.items.iter_mut().find(|m| m.path == item.path) {
                         *slot = item;
@@ -398,7 +489,12 @@ impl RemotePage {
                 }
                 Reply::Failed(error) => {
                     self.loading = false;
-                    self.status = error;
+                    // A wrong album password is said in the password window, not as a connection problem.
+                    if self.unlocking.is_some() || self.viewer.is_some() {
+                        self.note = Some(error);
+                    } else {
+                        self.status = error;
+                    }
                 }
             }
         }
@@ -420,7 +516,8 @@ impl RemotePage {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            for (label, view) in [("All photos", View::Timeline), ("Albums", View::Albums), ("People", View::People)] {
+            for (label, view) in [("All photos", View::Timeline), ("Favourites", View::Favourites), ("Albums", View::Albums),
+                                  ("People", View::People)] {
                 if ui.selectable_label(self.view == view, label).clicked() {
                     self.open(view);
                 }
@@ -459,15 +556,22 @@ impl RemotePage {
                 ui.horizontal(|ui| {
                     for index in row * columns..((row + 1) * columns).min(self.items.len()) {
                         let path = self.items[index].path.clone();
-                        let response = match self.thumbnail(&path) {
-                            Some(texture) => ui.add(egui::Image::from_texture(&texture).fit_to_exact_size(CELL)
-                                .sense(egui::Sense::click())),
-                            None => {
-                                let (rect, response) = ui.allocate_exact_size(CELL, egui::Sense::click());
-                                ui.painter().rect_filled(rect, 4.0, theme().panel);
-                                response
-                            }
-                        };
+                        let texture = self.thumbnail(&path);
+                        let (rect, response) = ui.allocate_exact_size(CELL, egui::Sense::click());
+                        let t = theme();
+                        ui.painter().rect_filled(rect, 10.0, t.panel);
+                        if let Some(texture) = texture {
+                            let size = texture.size_vec2();
+                            let scale = (CELL.x / size.x).max(CELL.y / size.y);
+                            // Fill the cell (cropped), rounded like the other cards.
+                            let uv = egui::Rect::from_center_size(egui::pos2(0.5, 0.5),
+                                                                  egui::vec2(CELL.x / (size.x * scale), CELL.y / (size.y * scale)));
+                            egui::Image::from_texture(&texture).uv(uv).corner_radius(10.0).paint_at(ui, rect);
+                        }
+                        if response.hovered() {
+                            ui.painter().rect_stroke(rect, 10.0, egui::Stroke::new(2.0_f32, t.accent), egui::StrokeKind::Inside);
+                        }
+                        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                         if response.clicked() {
                             clicked = Some(index);
                         }
@@ -504,13 +608,17 @@ impl RemotePage {
                                 self.faces.get(&id).cloned()
                             });
                             let response = match face {
-                                Some(texture) => ui.add(egui::Image::from_texture(&texture)
+                                Some(texture) => ui.add(egui::Image::from_texture(&texture).corner_radius(CELL.y / 2.0)
                                     .fit_to_exact_size(egui::vec2(CELL.y, CELL.y)).sense(egui::Sense::click())),
-                                None => ui.allocate_exact_size(egui::vec2(CELL.y, CELL.y), egui::Sense::click()).1,
+                                None => {
+                                    let (rect, response) = ui.allocate_exact_size(egui::vec2(CELL.y, CELL.y), egui::Sense::click());
+                                    ui.painter().circle_filled(rect.center(), CELL.y / 2.0, theme().panel);
+                                    response
+                                }
                             };
-                            ui.label(RichText::new(&name).strong());
+                            let named = ui.add(egui::Label::new(RichText::new(&name).strong()).sense(egui::Sense::click()));
                             ui.label(muted(format!("{} photos", person.photos)));
-                            if response.clicked() {
+                            if response.clicked() || named.clicked() {
                                 chosen = Some(View::Person(person.id, name));
                             }
                         });
@@ -521,15 +629,27 @@ impl RemotePage {
                         ui.vertical(|ui| {
                             ui.set_width(CELL.x);
                             let cover = album.cover.clone().and_then(|path| self.thumbnail(&path));
-                            let response = match cover {
-                                Some(texture) => ui.add(egui::Image::from_texture(&texture).fit_to_exact_size(CELL)
-                                    .sense(egui::Sense::click())),
-                                None => ui.allocate_exact_size(CELL, egui::Sense::click()).1,
+                            let response = match cover.filter(|_| !album.locked) {
+                                Some(texture) => ui.add(egui::Image::from_texture(&texture).corner_radius(10.0)
+                                    .fit_to_exact_size(CELL).sense(egui::Sense::click())),
+                                None => {
+                                    let (rect, response) = ui.allocate_exact_size(CELL, egui::Sense::click());
+                                    ui.painter().rect_filled(rect, 10.0, theme().panel);
+                                    if album.locked {
+                                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "🔒",
+                                                          egui::FontId::proportional(28.0), theme().muted);
+                                    }
+                                    response
+                                }
                             };
-                            ui.label(RichText::new(&album.name).strong());
+                            let named = ui.add(egui::Label::new(RichText::new(&album.name).strong()).sense(egui::Sense::click()));
                             ui.label(muted(format!("{} items", album.count)));
-                            if response.clicked() {
-                                chosen = Some(View::Album(album.id, album.name.clone()));
+                            if response.clicked() || named.clicked() {
+                                if album.locked {
+                                    self.unlocking = Some((album.id, album.name.clone(), String::new()));
+                                } else {
+                                    chosen = Some(View::Album(album.id, album.name.clone()));
+                                }
                             }
                         });
                     }
@@ -619,6 +739,37 @@ impl RemotePage {
                 let path = item.path.clone();
                 self.open(View::Similar(path));
             }
+            if self.people_in.as_ref().map(|(p, _)| p != &item.path).unwrap_or(true) {
+                self.people_in = Some((item.path.clone(), Vec::new()));
+                self.send(Command::Details(item.path.clone()));
+            }
+            if let Some((_, people)) = &self.people_in {
+                if !people.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(muted(format!("With {}", people.join(", "))));
+                }
+            }
+            ui.add_space(8.0);
+            ui.label(RichText::new("Add to an album").strong());
+            let albums: Vec<(i64, String)> = self.albums.iter().filter(|a| !a.locked).map(|a| (a.id, a.name.clone())).collect();
+            ui.horizontal_wrapped(|ui| {
+                for (id, name) in albums {
+                    if ui.small_button(&name).clicked() {
+                        self.send(Command::AddToAlbum { album: Some(id), name, path: item.path.clone() });
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.new_album).hint_text("New album").desired_width(150.0));
+                if ui.add_enabled(!self.new_album.trim().is_empty(), egui::Button::new("Create")).clicked() {
+                    let name = self.new_album.trim().to_string();
+                    self.new_album.clear();
+                    self.send(Command::AddToAlbum { album: None, name, path: item.path.clone() });
+                }
+            });
+            if let Some(note) = &self.note {
+                ui.label(muted(note));
+            }
             ui.add_space(8.0);
             ui.label(muted("← → browse · F favourite · Esc close"));
         });
@@ -668,6 +819,26 @@ impl Page for RemotePage {
         if self.viewer.is_some() {
             self.viewer(ui);
             return;
+        }
+        if let Some((id, name, mut password)) = self.unlocking.take() {
+            let mut open = true;
+            let mut submit = false;
+            egui::Window::new(format!("🔒 {name}")).collapsible(false).resizable(false).open(&mut open)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ui.ctx(), |ui| {
+                    ui.label("This album is locked: its password");
+                    let field = ui.add(egui::TextEdit::singleline(&mut password).password(true).desired_width(240.0));
+                    submit = (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        || crate::ui::common::accent_button(ui, "Unlock").clicked();
+                    if let Some(note) = &self.note {
+                        ui.label(muted(note));
+                    }
+                });
+            if submit && !password.is_empty() {
+                self.send(Command::Unlock { id, name: name.clone(), password: password.clone() });
+            }
+            if open {
+                self.unlocking = Some((id, name, password));
+            }
         }
         self.toolbar(ui);
         ui.add_space(6.0);
