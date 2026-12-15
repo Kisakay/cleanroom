@@ -130,9 +130,19 @@ pub fn period_label(period: &str) -> String {
     period.to_string()
 }
 
+/// Opens a file with the system's program for it (xdg-open, gio... on Linux).
 pub fn open_path(path: &Path) -> Result<()> {
-    open::that_detached(path)?;
-    Ok(())
+    if !path.exists() {
+        anyhow::bail!("{} is not there any more", path.display());
+    }
+    match open::that_detached(path) {
+        Ok(()) => Ok(()),
+        // The file is there: what is missing is the program that opens files.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => anyhow::bail!(
+            "no program to open it was found (xdg-open is not in the PATH Cleanroom was started with)"
+        ),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Opens the folder containing the file (selecting it when possible).
