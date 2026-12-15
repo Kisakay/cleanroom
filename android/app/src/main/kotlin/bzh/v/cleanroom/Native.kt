@@ -25,6 +25,7 @@ object Native {
     @JvmStatic external fun relayUrl(path: String): String
     @JvmStatic external fun sha256(fd: Int): String
     @JvmStatic external fun uploadState(sha: String): String
+    @JvmStatic external fun uploadStates(shas: String): String
     @JvmStatic external fun upload(fd: Int, sha: String, name: String, modified: Long): String
 }
 

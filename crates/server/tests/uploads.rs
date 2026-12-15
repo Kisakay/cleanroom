@@ -85,6 +85,16 @@ async fn a_photo_is_sent_once_checked_imported_and_then_stored() {
     assert!(files_under(&uploads).is_empty(), "{:?}", files_under(&uploads));
     assert!(!env.library.join("phone.jpg").exists() && !env.tmp.path().join("phone.jpg").exists());
 
+    // Many at once: the stored one, an unknown one, and a malformed one refused.
+    let unknown = "0".repeat(64);
+    let body = serde_json::json!({"sha256": [sha.clone(), unknown.clone()]});
+    let (code, _, bytes) = send(&router, "POST", "/api/v1/uploads/states", Some(&token), Some(body)).await;
+    assert_eq!(code, StatusCode::OK);
+    let states: std::collections::BTreeMap<String, UploadState> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!((states[&sha], states[&unknown]), (UploadState::Stored, UploadState::Missing));
+    let bad = serde_json::json!({"sha256": ["nothex"]});
+    assert_eq!(send(&router, "POST", "/api/v1/uploads/states", Some(&token), Some(bad)).await.0, StatusCode::BAD_REQUEST);
+
     // Sending it again changes nothing.
     let (code, body) = put(&router, &token, &sha, "phone.jpg", photo).await;
     assert_eq!(code, StatusCode::OK);

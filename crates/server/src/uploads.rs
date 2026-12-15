@@ -64,6 +64,26 @@ pub async fn status(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(
     Ok(Json(UploadStatus { sha256: sha, state }))
 }
 
+/// At most this many files per `POST /api/v1/uploads/states`.
+const MAX_STATES: usize = 5000;
+
+/// `POST /api/v1/uploads/states`: one answer for many files, by SHA-256.
+pub async fn states(State(state): State<Arc<AppState>>, caller: Caller,
+                    Json(request): Json<cleanroom_api::UploadStatesRequest>)
+                    -> Result<Json<std::collections::BTreeMap<String, UploadState>>, Failure> {
+    caller.require(Scope::Upload)?;
+    if request.sha256.len() > MAX_STATES {
+        return Err(Failure(StatusCode::BAD_REQUEST, format!("At most {MAX_STATES} files at a time")));
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for sha in &request.sha256 {
+        let sha = valid_sha(sha)?;
+        let current = state_of(&state, &sha).await?;
+        out.insert(sha, current);
+    }
+    Ok(Json(out))
+}
+
 #[derive(Deserialize)]
 pub struct UploadQuery {
     name: Option<String>,

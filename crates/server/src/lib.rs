@@ -118,6 +118,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     let web = state.web_root.clone();
     let api = Router::new()
         .route("/api/v1/health", get(health))
+        .route("/api/v1/uploads/states", post(uploads::states))
         .route("/api/v1/uploads/{sha}", get(uploads::status).put(uploads::upload)
             .layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/api/v1/places", get(places::places))

@@ -181,6 +181,19 @@ fn upload_state(sha: &str) -> Result<Value> {
     Ok(serde_json::to_value(status.state)?)
 }
 
+/// `shas`: a JSON array of SHA-256; answers an object from each to its state.
+fn upload_states(shas: &str) -> Result<Value> {
+    let shas: Vec<String> = serde_json::from_str(shas).context("expected a JSON array of SHA-256")?;
+    let client = client()?;
+    let states = runtime().block_on(async {
+        match client.upload_states(&session(&client, false).await?, &shas).await {
+            Err(e) if e.to_string().contains("401") => client.upload_states(&session(&client, true).await?, &shas).await,
+            other => other,
+        }
+    })?;
+    Ok(serde_json::to_value(states)?)
+}
+
 fn upload(fd: jint, sha: &str, name: &str, modified_ms: jlong) -> Result<Value> {
     use std::io::Seek;
     let client = client()?;
@@ -360,6 +373,11 @@ pub extern "system" fn Java_bzh_v_cleanroom_Native_sha256(mut env: JNIEnv, _: JC
 #[no_mangle]
 pub extern "system" fn Java_bzh_v_cleanroom_Native_uploadState(mut env: JNIEnv, _: JClass, sha: JString) -> jstring {
     guarded(&mut env, |env| upload_state(&text(env, &sha)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_bzh_v_cleanroom_Native_uploadStates(mut env: JNIEnv, _: JClass, shas: JString) -> jstring {
+    guarded(&mut env, |env| upload_states(&text(env, &shas)))
 }
 
 #[no_mangle]

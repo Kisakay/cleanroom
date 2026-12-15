@@ -858,6 +858,12 @@ pub enum UploadState {
     Missing,
 }
 
+/// `POST /api/v1/uploads/states`: where many files stand at once (a phone checking before it frees space).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadStatesRequest {
+    pub sha256: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UploadStatus {
     pub sha256: String,

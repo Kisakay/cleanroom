@@ -259,6 +259,13 @@ impl Client {
         request.send().await.with_context(|| format!("cannot reach {}", self.base))
     }
 
+    /// Where many files stand on the server, in one request.
+    pub async fn upload_states(&self, session: &SessionToken, sha256: &[String])
+                               -> Result<std::collections::BTreeMap<String, cleanroom_api::UploadState>> {
+        let body = cleanroom_api::UploadStatesRequest { sha256: sha256.to_vec() };
+        self.call(self.http.post(self.url("/api/v1/uploads/states")).bearer_auth(&session.token).json(&body)).await
+    }
+
     /// Where a file stands on the server, by its SHA-256.
     pub async fn upload_state(&self, session: &SessionToken, sha256: &str) -> Result<cleanroom_api::UploadStatus> {
         self.call(self.http.get(self.url(&format!("/api/v1/uploads/{sha256}"))).bearer_auth(&session.token)).await

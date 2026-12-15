@@ -61,6 +61,7 @@ fun BackupScreen(modifier: Modifier) {
     var message by remember { mutableStateOf<String?>(null) }
     var freeing by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var refresh by remember { mutableStateOf(0) }
+    var checking by remember { mutableStateOf<Int?>(null) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         allowed = granted(context)
     }
@@ -75,11 +76,28 @@ fun BackupScreen(modifier: Modifier) {
     }
     /** Removes from the phone what the server confirms, right now, it has filed: all of it, or only `only`. */
     suspend fun freeNow(only: Set<String>?) {
-        val safe = withContext(Dispatchers.IO) {
-            BackupDb(context).stored().filter { (uri, sha) ->
-                (only == null || uri.toString() in only) &&
-                    runCatching { unwrap(Native.uploadState(sha)) == "stored" }.getOrDefault(false)
-            }.map { it.first }
+        val candidates = withContext(Dispatchers.IO) {
+            BackupDb(context).stored().filter { (uri, _) -> only == null || uri.toString() in only }
+        }
+        if (candidates.isEmpty()) {
+            message = "Nothing to remove yet: the server has not filed these photos."
+            return
+        }
+        // Asked again right now, a thousand at a time: only what the server still holds is removed.
+        checking = candidates.size
+        val safe = try {
+            withContext(Dispatchers.IO) {
+                candidates.chunked(1000).flatMap { chunk ->
+                    val states = unwrap(Native.uploadStates(org.json.JSONArray(chunk.map { it.second }).toString()))
+                        as org.json.JSONObject
+                    chunk.filter { (_, sha) -> states.optString(sha) == "stored" }
+                }.map { it.first }
+            }
+        } catch (e: Exception) {
+            message = "Could not check with the server: ${e.message}"
+            return
+        } finally {
+            checking = null
         }
         if (safe.isEmpty()) {
             message = "Nothing to remove yet: the server has not filed these photos."
@@ -168,8 +186,9 @@ fun BackupScreen(modifier: Modifier) {
         Text("Free up space", style = MaterialTheme.typography.titleMedium)
         Text("Removes from the phone the photos and videos that the server confirms are in your library. Android " +
              "asks you to confirm.", style = MaterialTheme.typography.bodySmall)
-        OutlinedButton(enabled = running == null && (counts["stored"] ?: 0) > 0, onClick = { scope.launch { freeNow(null) } }) {
-            Text("Free up space")
+        OutlinedButton(enabled = running == null && checking == null && (counts["stored"] ?: 0) > 0,
+                       onClick = { message = null; scope.launch { freeNow(null) } }) {
+            Text(checking?.let { "Checking $it photos with the server…" } ?: "Free up space")
         }
         message?.let { Text(it) }
         if (running == null) {
