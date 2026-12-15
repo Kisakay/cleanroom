@@ -24,7 +24,7 @@ pub const NSFW_MODEL: ModelSpec = ModelSpec {
         name: "model.onnx",
         url: "https://huggingface.co/AdamCodd/vit-base-nsfw-detector/resolve/8587de998f441aac03fdd57a85d2e4cb808c7d64/onnx/model_quantized.onnx",
         sha256: "432763a6899ebc418c55f784b98f90565e5fc694c778d2ffcb0294b12f6a7404",
-        size: 88_502_870,
+        size: 88_500_985,
     }],
 };
 

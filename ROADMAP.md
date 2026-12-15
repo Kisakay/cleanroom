@@ -217,7 +217,11 @@ cancellable, resumable; photos that cannot be read are marked and skipped), and 
 (`embeddings` table, SQLite and PostgreSQL). Search compares the query with every vector in memory and keeps the
 photos well above the query's average (measured on a real library: see `dev/ai-spike`). Content filters: fifteen labels
 (people, pets, food, receipts, screenshots...) shown as filters in the gallery, any result list can become an album;
-the labels still need checking by eye on real photos. Remaining: quality filters, video frames, GPU execution, and search in the desktop app. Imports already queue the
+the labels still need checking by eye on real photos. Labels are editable from the Filters page (name, phrases, new
+labels of one's own); they are independent (a photo carries every label it clearly stands out for), and any label can
+blur its photos (blurred thumbnails and previews come from the server, a click reveals them) and send its photos to
+an album, new imports included. A sensitive picture detector (ViT, Apache 2.0, 89 MB) backs the Sensitive label with
+an absolute probability. Remaining: quality filters, video frames, GPU execution, and search in the desktop app. Imports already queue the
 indexing of their new photos (at low priority) once the model is installed.
 
 - **Natural-language search**: type "red car", "snow in the mountains" or "birthday cake". Results come from image

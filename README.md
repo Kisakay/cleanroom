@@ -281,7 +281,8 @@ it, so that the first person to reach the server cannot take it over.
 | `GET /api/v1/media/preview`, `/original`, `/details`, `POST /api/v1/media/update` | Viewer: 1600 px preview, original file (ranges, so videos play), details with the people in a photo, favourite and rating |
 | `GET /api/v1/storage` | Space used by kind, year and camera |
 | `GET`/`DELETE /api/v1/faces`, `GET /api/v1/people`, `PATCH /api/v1/people/{id}`, `POST …/merge`, `GET …/photos` | Face recognition: people found in photos, named and merged; erase all face data (jobs `install_face_models`, `faces`) |
-| `GET /api/v1/labels`, `GET /api/v1/labels/{id}` | Content filters (people, pets, food, receipts, screenshots...) |
+| `GET`/`POST /api/v1/labels`, `GET`/`PATCH`/`DELETE /api/v1/labels/{id}` | Content filters and rules: editable labels described in a few phrases, which can blur their photos and send them to an album |
+| `GET /api/v1/sensitive`, `GET /api/v1/sensitive/status` | Photos to blur; the sensitive picture detector and its progress (jobs `install_sensitive_model`, `sensitive`) |
 | `GET /api/v1/ai`, `GET /api/v1/search?q=`, `GET /api/v1/similar?path=` | AI search in any language and "more like this" (jobs `install_model`, `index`) |
 | `GET /api/v1/duplicates`, `POST /api/v1/duplicates/{id}` | Near-duplicate pairs to review; keep one, the other, or both |
 | `GET`/`POST /api/v1/jobs`, `POST /api/v1/jobs/{id}/cancel\|pause\|resume` | Background jobs (import, simulate, verify, near-duplicate scan) with priorities and a history that survives restarts |

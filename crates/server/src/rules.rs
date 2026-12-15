@@ -198,9 +198,10 @@ pub fn scan(library: &Path, store: &Store, ai: &Arc<Ai>, runtime: &tokio::runtim
 
 // ------------------------------------------------------------------ classification
 
-/// For each label, the photos that carry it, best first, from `scores[photo][label]`. A photo carries at most one
-/// described label: the one it stands out most for, compared with the rest of the library, and only when it clearly
-/// does; so a label nothing matches stays empty instead of offering the least bad photos.
+/// For each label, the photos that carry it, best first, from `scores[photo][label]`. Labels are independent: a
+/// photo carries every label it clearly stands out for, compared with the rest of the library (a car selfie can be
+/// both), so a label of one's own never has to compete with the others; and a label nothing matches stays empty
+/// instead of offering the least bad photos.
 fn classify(scores: &[Vec<f32>], labels: usize) -> Vec<Vec<(f32, usize)>> {
     let mut out = vec![Vec::new(); labels];
     if scores.is_empty() {
@@ -212,9 +213,11 @@ fn classify(scores: &[Vec<f32>], labels: usize) -> Vec<Vec<(f32, usize)>> {
         .map(|l| (scores.iter().map(|s| (s[l] - mean[l]).powi(2)).sum::<f32>() / n).sqrt().max(1e-6))
         .collect();
     for (photo, row) in scores.iter().enumerate() {
-        let best = (0..labels).map(|l| (l, (row[l] - mean[l]) / spread[l])).max_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((label, standing)) = best.filter(|(_, standing)| *standing >= LABEL_SPREADS) {
-            out[label].push((standing, photo));
+        for (label, list) in out.iter_mut().enumerate() {
+            let standing = (row[label] - mean[label]) / spread[label];
+            if standing >= LABEL_SPREADS {
+                list.push((standing, photo));
+            }
         }
     }
     for list in &mut out {
@@ -484,19 +487,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_photo_carries_the_label_it_stands_out_for_and_empty_labels_stay_empty() {
-        // 100 photos and three labels: photos 0-4 stand out for label 0, 5-9 for label 1, nothing for label 2.
+    fn photos_carry_every_label_they_stand_out_for_and_empty_labels_stay_empty() {
+        // 100 photos and three labels: photos 0-4 stand out for label 0, 5-9 for label 1, photo 10 for both, and
+        // nothing for label 2.
         let scores: Vec<Vec<f32>> = (0..100)
             .map(|i| match i {
                 0..=4 => vec![0.30, 0.20, 0.20],
                 5..=9 => vec![0.20, 0.31, 0.20],
+                10 => vec![0.30, 0.31, 0.20],
                 _ => vec![0.20 + (i % 3) as f32 * 0.002, 0.20, 0.20 + (i % 2) as f32 * 0.002],
             })
             .collect();
         let classes = classify(&scores, 3);
-        assert_eq!(classes[0].len(), 5);
-        assert!(classes[0].iter().all(|(_, p)| *p < 5));
-        assert!(classes[1].iter().all(|(_, p)| (5..10).contains(p)) && classes[1].len() == 5);
+        assert_eq!(classes[0].iter().map(|(_, p)| *p).collect::<std::collections::BTreeSet<_>>(), [0, 1, 2, 3, 4, 10].into());
+        assert_eq!(classes[1].iter().map(|(_, p)| *p).collect::<std::collections::BTreeSet<_>>(), [5, 6, 7, 8, 9, 10].into());
         assert!(classes[2].is_empty(), "no photo stands out for it");
         assert!(classify(&[], 3).iter().all(Vec::is_empty));
     }
