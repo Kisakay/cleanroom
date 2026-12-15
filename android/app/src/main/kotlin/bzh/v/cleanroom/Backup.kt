@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import android.provider.MediaStore
+import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -90,6 +91,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val items = Phone.media(applicationContext)
         var sent = 0
         var failed = 0
+        var lastError: String? = null
         for ((index, item) in items.withIndex()) {
             if (isStopped) break
             setProgress(workDataOf("done" to index, "total" to items.size, "sent" to sent))
@@ -105,10 +107,16 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 db.put(item, sha, state)
             } catch (e: Exception) {
                 failed++
-                if (e is ServerError && e.message?.contains("cannot reach") == true) return Result.retry()
+                lastError = "${item.name}: ${e.message ?: e.javaClass.simpleName}"
+                Log.w("Cleanroom", "Backup of ${item.uri} failed", e)
+                if (e is ServerError && e.message?.contains("cannot reach") == true) {
+                    remember(applicationContext, lastError)
+                    return Result.retry()
+                }
             }
         }
         setProgress(workDataOf("done" to items.size, "total" to items.size, "sent" to sent))
+        remember(applicationContext, if (failed > 0) "$failed failed. Last: $lastError" else null)
         return if (failed > 0) Result.retry() else Result.success(workDataOf("sent" to sent))
     }
 
@@ -123,6 +131,14 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
 
     companion object {
+        /** The last run's problem, shown on the Backup screen (null when it went well). */
+        fun lastProblem(context: Context): String? =
+            context.getSharedPreferences("backup", Context.MODE_PRIVATE).getString("problem", null)
+
+        private fun remember(context: Context, problem: String?) {
+            context.getSharedPreferences("backup", Context.MODE_PRIVATE).edit().putString("problem", problem).apply()
+        }
+
         const val NOW = "backup-now"
         const val AUTOMATIC = "backup-automatic"
 
@@ -130,7 +146,8 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             val request = OneTimeWorkRequestBuilder<BackupWorker>()
                 .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, request)
+            // Replaces a run waiting to retry; the button is disabled while one actually runs.
+            WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, request)
         }
 
         /** Every 6 hours on an unmetered network (Wi-Fi), or never. */

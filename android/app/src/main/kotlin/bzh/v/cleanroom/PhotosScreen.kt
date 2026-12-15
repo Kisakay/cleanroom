@@ -1,6 +1,5 @@
 package bzh.v.cleanroom
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -38,12 +37,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 /** A remote picture: the thumbnail or preview at `path`, loaded when shown. */
 @Composable
-fun RemoteImage(path: String, modifier: Modifier = Modifier, crop: Boolean = true) {
+fun RemoteImage(path: String, modifier: Modifier = Modifier, crop: Boolean = true, placeholder: Boolean = true) {
     val image by produceState(Images.cached(path), path) { if (value == null) value = Images.load(path) }
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+    val backdrop = if (placeholder) Modifier.background(MaterialTheme.colorScheme.surfaceVariant) else Modifier
+    Box(modifier.then(backdrop), contentAlignment = Alignment.Center) {
         image?.let {
             Image(it, contentDescription = null, Modifier.fillMaxSize(),
                   contentScale = if (crop) ContentScale.Crop else ContentScale.Fit)
@@ -99,14 +101,16 @@ fun PhotoGrid(modifier: Modifier, load: suspend (offset: Int) -> MediaPage, head
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Viewer(items: List<MediaItem>, start: Int, onClose: () -> Unit) {
-    BackHandler(onBack = onClose)
     val pager = rememberPagerState(initialPage = start) { items.size }
+    Dialog(onDismissRequest = onClose,
+           properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(pager, Modifier.fillMaxSize(), key = { items[it].path }) { page ->
             val item = items[page]
             Box(Modifier.fillMaxSize().clickable(onClick = onClose)) {
-                RemoteImage(item.thumbnail, Modifier.fillMaxSize(), crop = false)
-                RemoteImage(item.preview, Modifier.fillMaxSize(), crop = false)
+                // The thumbnail at once, the 1600 px preview over it when it arrives.
+                RemoteImage(item.thumbnail, Modifier.fillMaxSize(), crop = false, placeholder = false)
+                RemoteImage(item.preview, Modifier.fillMaxSize(), crop = false, placeholder = false)
             }
         }
         val item = items[pager.currentPage]
@@ -117,6 +121,7 @@ fun Viewer(items: List<MediaItem>, start: Int, onClose: () -> Unit) {
                                "${pager.currentPage + 1} / ${items.size}").joinToString(" · "),
                  color = Color(0xCCFFFFFF), style = MaterialTheme.typography.bodySmall)
         }
+    }
     }
 }
 

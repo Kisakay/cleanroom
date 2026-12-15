@@ -60,6 +60,7 @@ fun BackupScreen(modifier: Modifier) {
     var phoneCount by remember { mutableStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var freeing by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var refresh by remember { mutableStateOf(0) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         allowed = granted(context)
     }
@@ -68,14 +69,16 @@ fun BackupScreen(modifier: Modifier) {
             val db = BackupDb(context)
             freeing.forEach(db::forget)
             message = "${freeing.size} photos and videos removed from the phone: they stay in your library."
+            refresh++
         }
         freeing = emptyList()
     }
     val work by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(BackupWorker.NOW) }
         .collectAsState(initial = emptyList())
-    val running = work.firstOrNull { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
+    val running = work.firstOrNull { it.state == WorkInfo.State.RUNNING }
+    val waiting = running == null && work.any { it.state == WorkInfo.State.ENQUEUED }
 
-    LaunchedEffect(allowed, running?.state, running?.progress) {
+    LaunchedEffect(allowed, running?.state, running?.progress, refresh) {
         counts = withContext(Dispatchers.IO) { BackupDb(context).counts() }
         if (allowed) phoneCount = withContext(Dispatchers.IO) { Phone.media(context).size }
     }
@@ -96,6 +99,7 @@ fun BackupScreen(modifier: Modifier) {
                 Text("$phoneCount photos and videos on this phone", style = MaterialTheme.typography.titleMedium)
                 Text("$stored in your library" + if (pending > 0) ", $pending being filed" else "")
                 (counts["rejected"] ?: 0).takeIf { it > 0 }?.let { Text("$it removed from the library on purpose: kept here") }
+                if (waiting) Text("Waiting for the network or to try again.")
                 running?.let { info ->
                     val done = info.progress.getInt("done", 0)
                     val total = info.progress.getInt("total", 0)
@@ -140,5 +144,10 @@ fun BackupScreen(modifier: Modifier) {
             }
         }) { Text("Free up space") }
         message?.let { Text(it) }
+        if (running == null) {
+            BackupWorker.lastProblem(context)?.let {
+                Text("Last backup: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }

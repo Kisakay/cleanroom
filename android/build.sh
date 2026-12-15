@@ -5,7 +5,10 @@
 set -euo pipefail
 cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 variant="${1:-debug}"
-CMAKE_BUILD_PARALLEL_LEVEL=4 nice -n 10 cargo ndk -t arm64-v8a -P 30 -o android/app/src/main/jniLibs \
+# CLEANROOM_ANDROID_ABIS="arm64-v8a x86_64" also builds for the emulator.
+targets=()
+for abi in ${CLEANROOM_ANDROID_ABIS:-arm64-v8a}; do targets+=(-t "$abi"); done
+CMAKE_BUILD_PARALLEL_LEVEL=4 nice -n 10 cargo ndk "${targets[@]}" -P 30 -o android/app/src/main/jniLibs \
     build --release -j 4 -p cleanroom-mobile
 cd android
 nice -n 10 gradle --no-daemon --console=plain "assemble${variant^}"
