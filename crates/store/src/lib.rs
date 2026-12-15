@@ -214,6 +214,9 @@ impl Store {
         if query.kind.is_some() {
             conditions.push("kind = $1".to_string());
         }
+        if query.favorite == Some(true) {
+            conditions.push("favorite <> 0".to_string());
+        }
         if !hidden_albums.is_empty() {
             let ids: Vec<String> = hidden_albums.iter().map(i64::to_string).collect();
             conditions.push(format!("path NOT IN (SELECT path FROM album_items WHERE album_id IN ({}))", ids.join(", ")));

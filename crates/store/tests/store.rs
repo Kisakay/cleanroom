@@ -57,6 +57,10 @@ async fn suite(store: Store) {
     assert_eq!((videos.total, videos.items.len()), (1, 1));
     assert_eq!(videos.items[0].size, Some(5000));
 
+    let favourites = store.media_page(&MediaQuery { favorite: Some(true), ..MediaQuery::default() }).await.unwrap();
+    assert_eq!(favourites.total, 2);
+    assert!(favourites.items.iter().all(|m| m.favorite));
+
     let page = store.media_page(&MediaQuery { offset: 1, limit: Some(2), ..MediaQuery::default() }).await.unwrap();
     assert_eq!((page.total, page.offset, page.items.len()), (4, 1, 2));
     assert_eq!(page.items[0].path, "dedup/2024/07/a.jpg");

@@ -67,6 +67,9 @@ pub enum Sort {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaQuery {
     pub kind: Option<MediaKind>,
+    /// Only favourites (`true`).
+    #[serde(default)]
+    pub favorite: Option<bool>,
     #[serde(default)]
     pub sort: Sort,
     #[serde(default)]
