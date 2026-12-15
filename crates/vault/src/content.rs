@@ -17,6 +17,13 @@ pub const HEAD: u64 = 20;
 /// Gaps (a write past the end, a truncate that grows) are filled with encrypted zeros this many bytes at a time.
 const FILL: u64 = 1 << 20;
 
+static DECRYPTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many blocks this process has decrypted, to check that a read only decrypts the blocks it needs.
+pub fn blocks_decrypted() -> u64 {
+    DECRYPTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Plaintext size of a file whose ciphertext is `len` bytes.
 pub fn plain_size(len: u64) -> Result<u64> {
     if len == 0 {
@@ -103,6 +110,7 @@ impl<'a> Content<'a> {
             .map_err(|_| Error::Tampered("file content"))?;
         out.extend_from_slice(body);
         body.zeroize();
+        DECRYPTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
 
