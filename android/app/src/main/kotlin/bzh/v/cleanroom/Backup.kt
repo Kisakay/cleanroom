@@ -78,6 +78,10 @@ class BackupDb(context: Context) : SQLiteOpenHelper(context, "backup.db", null, 
         "SELECT uri, sha FROM files WHERE state = 'stored'", null
     ).use { c -> buildList { while (c.moveToNext()) add(Uri.parse(c.getString(0)) to c.getString(1)) } }
 
+    /** Where each phone file stands, by URI: stored, pending, rejected or missing. */
+    fun states(): Map<String, String> = readableDatabase.rawQuery("SELECT uri, state FROM files", null)
+        .use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) } }
+
     fun forget(uri: Uri) {
         writableDatabase.delete("files", "uri = ?", arrayOf(uri.toString()))
     }
@@ -88,7 +92,9 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     override suspend fun doWork(): Result {
         if (Account.current == null) return Result.success()
         val db = BackupDb(applicationContext)
-        val items = Phone.media(applicationContext)
+        // A chosen set of photos (moving them to the library), or all of them.
+        val chosen = inputData.getStringArray(ONLY)?.toSet()
+        val items = Phone.media(applicationContext).filter { chosen == null || it.uri.toString() in chosen }
         var sent = 0
         var failed = 0
         var lastError: String? = null
@@ -116,8 +122,23 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             }
         }
         setProgress(workDataOf("done" to items.size, "total" to items.size, "sent" to sent))
+        waitUntilFiled(db, items)
         remember(applicationContext, if (failed > 0) "$failed failed. Last: $lastError" else null)
         return if (failed > 0) Result.retry() else Result.success(workDataOf("sent" to sent))
+    }
+
+    /** Files just sent are `pending` until the server's import files them: asks again for up to five minutes. */
+    private suspend fun waitUntilFiled(db: BackupDb, items: List<LocalMedia>) {
+        repeat(30) {
+            val pending = items.mapNotNull { item -> db.get(item.key)?.takeIf { it.second == "pending" }?.let { item to it.first } }
+            if (pending.isEmpty() || isStopped) return
+            setProgress(workDataOf("filing" to pending.size))
+            for ((item, sha) in pending) {
+                val state = runCatching { unwrap(Native.uploadState(sha)) as String }.getOrNull() ?: continue
+                if (state != "pending") db.put(item, sha, state)
+            }
+            kotlinx.coroutines.delay(10_000)
+        }
     }
 
     private fun hash(item: LocalMedia): String? =
@@ -140,6 +161,18 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
 
         const val NOW = "backup-now"
+        private const val ONLY = "only"
+
+        /** Backs up these photos (or all), then the Backup screen offers to remove what the server has filed. */
+        fun move(context: Context, uris: List<Uri>?) {
+            context.getSharedPreferences("backup", Context.MODE_PRIVATE).edit()
+                .putString("move", uris?.joinToString("\n") { it.toString() } ?: "*").apply()
+            val request = OneTimeWorkRequestBuilder<BackupWorker>()
+                .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
+                .apply { if (uris != null) setInputData(workDataOf(ONLY to uris.map { it.toString() }.toTypedArray())) }
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, request)
+        }
         const val AUTOMATIC = "backup-automatic"
 
         fun now(context: Context) {

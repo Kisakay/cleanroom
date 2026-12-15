@@ -73,16 +73,48 @@ fun BackupScreen(modifier: Modifier) {
         }
         freeing = emptyList()
     }
+    /** Removes from the phone what the server confirms, right now, it has filed: all of it, or only `only`. */
+    suspend fun freeNow(only: Set<String>?) {
+        val safe = withContext(Dispatchers.IO) {
+            BackupDb(context).stored().filter { (uri, sha) ->
+                (only == null || uri.toString() in only) &&
+                    runCatching { unwrap(Native.uploadState(sha)) == "stored" }.getOrDefault(false)
+            }.map { it.first }
+        }
+        if (safe.isEmpty()) {
+            message = "Nothing to remove yet: the server has not filed these photos."
+            return
+        }
+        freeing = safe
+        val request = MediaStore.createDeleteRequest(context.contentResolver, safe)
+        delete.launch(IntentSenderRequest.Builder(request.intentSender).build())
+    }
     val work by remember { WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(BackupWorker.NOW) }
         .collectAsState(initial = emptyList())
+    var browsing by remember { mutableStateOf(false) }
     val running = work.firstOrNull { it.state == WorkInfo.State.RUNNING }
     val waiting = running == null && work.any { it.state == WorkInfo.State.ENQUEUED }
 
+    // A move (backup, then removal) that has just finished: remove what was filed.
+    val finished = work.firstOrNull { it.state.isFinished }
+    LaunchedEffect(finished?.id, finished?.state) {
+        val move = prefs.getString("move", null) ?: return@LaunchedEffect
+        if (finished == null || running != null) return@LaunchedEffect
+        prefs.edit().remove("move").apply()
+        freeNow(if (move == "*") null else move.split("\n").toSet())
+    }
     LaunchedEffect(allowed, running?.state, running?.progress, refresh) {
         counts = withContext(Dispatchers.IO) { BackupDb(context).counts() }
         if (allowed) phoneCount = withContext(Dispatchers.IO) { Phone.media(context).size }
     }
 
+    if (browsing) {
+        PhoneScreen(modifier, onBack = { browsing = false; refresh++ }, onMove = { uris ->
+            browsing = false
+            BackupWorker.move(context, uris)
+        })
+        return
+    }
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
            verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Backup", style = MaterialTheme.typography.headlineSmall)
@@ -101,6 +133,8 @@ fun BackupScreen(modifier: Modifier) {
                 (counts["rejected"] ?: 0).takeIf { it > 0 }?.let { Text("$it removed from the library on purpose: kept here") }
                 if (waiting) Text("Waiting for the network or to try again.")
                 running?.let { info ->
+                    val filing = info.progress.getInt("filing", 0)
+                    if (filing > 0) Text("Waiting for the server to file $filing photos…")
                     val done = info.progress.getInt("done", 0)
                     val total = info.progress.getInt("total", 0)
                     if (total > 0) {
@@ -112,8 +146,16 @@ fun BackupScreen(modifier: Modifier) {
                 }
             }
         }
-        Button(enabled = running == null, onClick = { BackupWorker.now(context) }) {
-            Text(if (running == null) "Back up now" else "Backing up…")
+        Button(enabled = running == null, onClick = { BackupWorker.move(context, null) }) {
+            Text("Move everything to the library")
+        }
+        Text("Sends what the server does not have, waits until it is filed, then removes it from the phone (Android " +
+             "asks you to confirm).", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(enabled = running == null, onClick = { BackupWorker.now(context) }) {
+                Text(if (running == null) "Back up only" else "Backing up…")
+            }
+            OutlinedButton(onClick = { browsing = true }) { Text("On this phone") }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Switch(automatic, onCheckedChange = {
@@ -126,23 +168,9 @@ fun BackupScreen(modifier: Modifier) {
         Text("Free up space", style = MaterialTheme.typography.titleMedium)
         Text("Removes from the phone the photos and videos that the server confirms are in your library. Android " +
              "asks you to confirm.", style = MaterialTheme.typography.bodySmall)
-        OutlinedButton(enabled = running == null && (counts["stored"] ?: 0) > 0, onClick = {
-            scope.launch {
-                // Asked again right now: only what the server still has is removed.
-                val safe = withContext(Dispatchers.IO) {
-                    BackupDb(context).stored().filter { (_, sha) ->
-                        runCatching { unwrap(Native.uploadState(sha)) == "stored" }.getOrDefault(false)
-                    }.map { it.first }
-                }
-                if (safe.isEmpty()) {
-                    message = "Nothing to remove."
-                    return@launch
-                }
-                freeing = safe
-                val request = MediaStore.createDeleteRequest(context.contentResolver, safe)
-                delete.launch(IntentSenderRequest.Builder(request.intentSender).build())
-            }
-        }) { Text("Free up space") }
+        OutlinedButton(enabled = running == null && (counts["stored"] ?: 0) > 0, onClick = { scope.launch { freeNow(null) } }) {
+            Text("Free up space")
+        }
         message?.let { Text(it) }
         if (running == null) {
             BackupWorker.lastProblem(context)?.let {
