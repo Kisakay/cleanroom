@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @Composable
@@ -65,6 +66,25 @@ fun SettingsScreen(modifier: Modifier, account: JSONObject, onSignedOut: () -> U
                 val detail = progress?.let { " ${it.optLong("current")}/${it.optLong("total")}" } ?: ""
                 Text("${job.optString("kind")} · ${job.optString("state")}$detail", style = MaterialTheme.typography.bodySmall)
             }
+        }
+        val update by androidx.compose.runtime.produceState<Release?>(null) { value = Updater.available(context) }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        var updating by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+        update?.let { release ->
+            Text("Update", style = MaterialTheme.typography.titleMedium)
+            Text("Version ${release.versionName} is on the server (%.1f MB).".format(release.size / 1e6))
+            androidx.compose.material3.Button(enabled = updating == null, onClick = {
+                updating = "Downloading…"
+                scope.launch {
+                    updating = try {
+                        Updater.install(context, release)
+                        "Android asks you to confirm the update."
+                    } catch (e: Exception) {
+                        e.message ?: "The update failed"
+                    }
+                }
+            }) { Text("Update the app") }
+            updating?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
         Text("Server", style = MaterialTheme.typography.titleMedium)
         Text(account.text("url"))

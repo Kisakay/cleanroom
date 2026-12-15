@@ -396,6 +396,11 @@ adb install android/app/build/outputs/apk/debug/app-debug.apk
 
 `android/emulator.nix` adds an x86_64 emulator; build for it with `CLEANROOM_ANDROID_ABIS="arm64-v8a x86_64"`.
 
+Phones update from the server: `CLEANROOM_PUBLISH_DIR=<web root>/../android ./android/build.sh release` puts the
+APK and its `version.json` next to the dashboard (or in `$CLEANROOM_ANDROID_DIR`), and the app's More tab offers
+the new version, checks its SHA-256 and asks Android to install it. The version code is the commit count, and
+Android only accepts an update signed with the key of the installed app.
+
 The phone reaches the server over the network, so the server needs TLS and an address the phone can reach (the
 local network or a VPN). `--tls-bind` adds an HTTPS listener while `--bind` keeps plain HTTP for this computer's
 browser; a VPN address that is not up yet is tried again every 15 seconds:

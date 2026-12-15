@@ -13,8 +13,9 @@ android {
         applicationId = "bzh.v.cleanroom"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "3.0.0"
+        // One more per commit, so that a phone sees each build as an update (build.sh sets it).
+        versionCode = System.getenv("CLEANROOM_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = "3.0.0 ($versionCode)"
     }
 
     signingConfigs {
