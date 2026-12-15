@@ -46,6 +46,9 @@ pub enum ServerAction {
     },
     /// integrity check of the server library
     Verify,
+    /// run a background job and follow it: install-model, index, install-face-models, faces,
+    /// install-sensitive-model, sensitive, scan, verify
+    Run { job: String },
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {
@@ -234,6 +237,16 @@ pub fn server(remote: Option<String>, action: ServerAction) -> Result<Value> {
             }
             ServerAction::Verify => {
                 let request = JobRequest { kind: JobKind::Verify, source: None, sensitivity: None, priority: 0 };
+                follow(&client, &session, request).await
+            }
+            ServerAction::Run { job } => {
+                let kind: JobKind = serde_json::from_value(Value::String(job.replace('-', "_")))
+                    .map_err(|_| anyhow::anyhow!("Unknown job {job}: see `cleanroom server run --help`"))?;
+                if matches!(kind, JobKind::Import | JobKind::Simulate) {
+                    anyhow::bail!("Imports need a folder: use `cleanroom server import`");
+                }
+                let sensitivity = (kind == JobKind::Scan).then(|| "normal".to_string());
+                let request = JobRequest { kind, source: None, sensitivity, priority: 0 };
                 follow(&client, &session, request).await
             }
         }
