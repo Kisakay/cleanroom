@@ -258,8 +258,16 @@ async fn follow(client: &Client, session: &SessionToken, request: JobRequest) ->
     let job = client.submit(session, &request).await?;
     println!("Job #{} queued.", job.id);
     let mut last = String::new();
+    // A long job outlives a session: sign in again with the device key when the server refuses the old one.
+    let mut session = session.clone();
     loop {
-        let job = client.job(session, job.id).await?;
+        let job = match client.job(&session, job.id).await {
+            Err(error) if error.to_string().contains("401") => {
+                session = client.device_session().await?;
+                client.job(&session, job.id).await?
+            }
+            other => other?,
+        };
         if let Some(progress) = &job.progress {
             let line = format!("[{}] {} ({}/{})", progress.phase, progress.message, progress.current, progress.total);
             if line != last {
