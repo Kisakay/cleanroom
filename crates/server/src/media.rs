@@ -22,6 +22,35 @@ const PREVIEW: u32 = 1600;
 #[derive(Deserialize)]
 pub struct PathQuery {
     path: String,
+    /// A heavily blurred version (photos of labels that blur): `blur=1` or `blur=true`.
+    #[serde(default)]
+    blur: Option<String>,
+}
+
+/// Whether a `blur` query value asks for blurring.
+pub(crate) fn wants_blur(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !matches!(v, "" | "0" | "false"))
+}
+
+/// A picture made unrecognisable: shrunk to 24 px on its long side, then enlarged back with smooth interpolation.
+fn blur_jpeg(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let picture = image::load_from_memory(bytes)?.to_rgb8();
+    let (w, h) = picture.dimensions();
+    let scale = 24.0 / w.max(h).max(1) as f32;
+    let tiny = image::imageops::resize(&picture, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1),
+                                       image::imageops::FilterType::Triangle);
+    let blurred = image::imageops::resize(&tiny, w, h, image::imageops::FilterType::Triangle);
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&blurred)?;
+    Ok(out)
+}
+
+/// The blurred version of a JPEG response.
+pub(crate) async fn blur_response(response: Response) -> Result<Response, Failure> {
+    let (parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, 64 * 1024 * 1024).await.map_err(|e| anyhow!("{e}"))?;
+    let blurred = tokio::task::spawn_blocking(move || blur_jpeg(&bytes)).await.map_err(|e| anyhow!("{e}"))??;
+    Ok(Response::from_parts(parts, Body::from(blurred)))
 }
 
 fn source(state: &AppState, path: &str) -> Result<std::path::PathBuf, Failure> {
@@ -69,7 +98,9 @@ pub async fn preview(State(state): State<Arc<AppState>>, caller: Caller, Query(q
         .map_err(|e| anyhow!("preview task: {e}"))?
         .ok_or_else(|| Failure(StatusCode::UNPROCESSABLE_ENTITY, "No preview available for this file".into()))?;
     let bytes = tokio::fs::read(&file).await.map_err(anyhow::Error::from)?;
-    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=86400")], bytes).into_response())
+    let response = ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=86400")], bytes)
+        .into_response();
+    if wants_blur(query.blur.as_deref()) { blur_response(response).await } else { Ok(response) }
 }
 
 /// The original file, as it is in the library. Ranges are honoured, so videos play and seek in the browser.

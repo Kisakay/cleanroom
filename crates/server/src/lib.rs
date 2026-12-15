@@ -7,6 +7,7 @@ pub mod ai;
 pub mod albums;
 pub mod faces;
 pub mod media;
+pub mod rules;
 pub mod auth;
 pub mod library;
 pub mod jobs;
@@ -88,6 +89,7 @@ pub async fn open_with_models(library: &Path, database_url: Option<&str>, models
         None => Store::open_library(&library).await?,
     };
     store.migrate().await?;
+    rules::seed(&store).await?;
     let ai = Arc::new(ai::Ai::new(models));
     let jobs = Jobs::start(library.clone(), store.clone(), ai.clone()).await?;
     let auth = AuthState::load(&store).await?;
@@ -110,8 +112,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/ai", get(ai::status))
         .route("/api/v1/search", get(ai::search))
         .route("/api/v1/similar", get(ai::similar))
-        .route("/api/v1/labels", get(ai::labels))
-        .route("/api/v1/labels/{id}", get(ai::label))
+        .route("/api/v1/labels", get(rules::labels).post(rules::create))
+        .route("/api/v1/labels/{id}", get(rules::label).patch(rules::update).delete(rules::remove))
+        .route("/api/v1/sensitive", get(rules::blurred_photos))
+        .route("/api/v1/sensitive/status", get(rules::status))
         .route("/api/v1/faces", get(faces::status).delete(faces::erase))
         .route("/api/v1/faces/{id}/thumbnail", get(faces::thumbnail))
         .route("/api/v1/people", get(faces::people))
@@ -259,6 +263,9 @@ async fn media(State(state): State<Arc<AppState>>, caller: Caller, Query(query):
 #[derive(Deserialize)]
 struct ThumbnailQuery {
     path: String,
+    /// A heavily blurred version (photos of labels that blur): `blur=1` or `blur=true`.
+    #[serde(default)]
+    blur: Option<String>,
 }
 
 /// Media path of the library, refused unless it is a plain relative path under dedup or duplicates.
@@ -274,7 +281,8 @@ pub(crate) fn library_media(library: &Path, relative: &str) -> Option<PathBuf> {
 async fn thumbnail(State(state): State<Arc<AppState>>, caller: Caller, Query(query): Query<ThumbnailQuery>)
                    -> Result<Response, Failure> {
     caller.require(Scope::Read)?;
-    serve_thumbnail(&state, &query.path).await
+    let response = serve_thumbnail(&state, &query.path).await?;
+    if media::wants_blur(query.blur.as_deref()) { media::blur_response(response).await } else { Ok(response) }
 }
 
 /// The cached thumbnail of a library media file, built on first request.
@@ -316,8 +324,8 @@ async fn submit_job(State(state): State<Arc<AppState>>, caller: Caller, Json(req
                     -> Result<(StatusCode, Json<Job>), Failure> {
     caller.require(match request.kind {
         JobKind::Import | JobKind::Simulate => Scope::Upload,
-        JobKind::Verify | JobKind::Scan | JobKind::Index | JobKind::Faces => Scope::Organise,
-        JobKind::InstallModel | JobKind::InstallFaceModels => Scope::Admin,
+        JobKind::Verify | JobKind::Scan | JobKind::Index | JobKind::Faces | JobKind::Sensitive => Scope::Organise,
+        JobKind::InstallModel | JobKind::InstallFaceModels | JobKind::InstallSensitiveModel => Scope::Admin,
     })?;
     let job = state.jobs.submit(request).await.map_err(|message| Failure(StatusCode::BAD_REQUEST, message))?;
     Ok((StatusCode::ACCEPTED, Json(job)))

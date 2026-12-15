@@ -10,6 +10,7 @@ pub mod auth;
 pub mod embeddings;
 pub mod events;
 pub mod people;
+pub mod rules;
 
 use std::path::Path;
 use std::str::FromStr;

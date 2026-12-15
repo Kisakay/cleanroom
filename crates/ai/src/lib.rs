@@ -17,6 +17,8 @@ use sha2::{Digest, Sha256};
 
 #[cfg(feature = "onnx")]
 pub mod faces;
+#[cfg(feature = "onnx")]
+pub mod nsfw;
 
 /// ONNX Runtime allows one environment per process: every model shares this one.
 #[cfg(feature = "onnx")]
@@ -60,6 +62,13 @@ pub trait FindFaces: Send {
     /// Identifier of the models: vectors of different models are never compared.
     fn model(&self) -> &str;
     fn faces(&mut self, picture: &RgbImage) -> Result<Vec<FoundFace>>;
+}
+
+/// Rates how likely each picture is to be sensitive (sexual or explicit), from 0 to 1.
+pub trait RateSensitive: Send {
+    /// Identifier of the model: scores of different models are kept apart.
+    fn model(&self) -> &str;
+    fn scores(&mut self, pictures: &[RgbImage]) -> Result<Vec<f32>>;
 }
 
 // --------------------------------------------------------------------------- vectors

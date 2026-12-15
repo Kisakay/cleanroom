@@ -210,10 +210,19 @@ impl Jobs {
         if state == JobState::Done && report.is_some() {
             self.publish(Event::LibraryChanged);
             // New photos become searchable by themselves once the search model is installed.
-            if kind == JobKind::Import && self.ai.installed() {
-                let request = JobRequest { kind: JobKind::Index, source: None, sensitivity: None, priority: -1 };
-                if let Err(error) = self.submit(request).await {
-                    log::warn!("Could not queue indexing after job {id}: {error}");
+            if kind == JobKind::Import {
+                let mut follow = Vec::new();
+                if self.ai.installed() {
+                    follow.push(JobKind::Index);
+                }
+                if self.ai.sensitive.installed(&self.ai) {
+                    follow.push(JobKind::Sensitive);
+                }
+                for kind in follow {
+                    let request = JobRequest { kind, source: None, sensitivity: None, priority: -1 };
+                    if let Err(error) = self.submit(request).await {
+                        log::warn!("Could not queue {} after job {id}: {error}", kind.as_str());
+                    }
                 }
             }
         }
@@ -255,7 +264,8 @@ fn validate(request: &JobRequest) -> Result<(), String> {
             // The engine itself refuses sources inside dedup, duplicates or .cleanroom.
             Ok(())
         }
-        JobKind::Verify | JobKind::InstallModel | JobKind::Index | JobKind::InstallFaceModels | JobKind::Faces => Ok(()),
+        JobKind::Verify | JobKind::InstallModel | JobKind::Index | JobKind::InstallFaceModels | JobKind::Faces
+        | JobKind::InstallSensitiveModel | JobKind::Sensitive => Ok(()),
         JobKind::Scan if request.sensitivity.as_deref() == Some("exact") => {
             Err("Searching for near-duplicates needs normal or large sensitivity".into())
         }
@@ -280,6 +290,10 @@ fn execute(context: &Context, job: &Job, callback: Callback, cancel: Flag, pause
             return crate::ai::index(library, &context.store, &context.ai, &context.runtime, callback, cancel, pause)
         }
         JobKind::InstallFaceModels => return crate::faces::install(&context.ai, &context.runtime, callback, cancel),
+        JobKind::InstallSensitiveModel => return crate::rules::install(&context.ai, &context.runtime, callback, cancel),
+        JobKind::Sensitive => {
+            return crate::rules::scan(library, &context.store, &context.ai, &context.runtime, callback, cancel, pause)
+        }
         JobKind::Faces => {
             return crate::faces::scan(library, &context.store, &context.ai, &context.runtime, callback, cancel, pause)
         }
@@ -300,9 +314,8 @@ fn execute(context: &Context, job: &Job, callback: Callback, cancel: Flag, pause
         JobKind::Simulate => sorter.simulate(source.ok_or_else(|| anyhow!("missing source"))?)?,
         JobKind::Verify => sorter.verify(false)?,
         JobKind::Scan => sorter.scan_library()?,
-        JobKind::InstallModel | JobKind::Index | JobKind::InstallFaceModels | JobKind::Faces => {
-            unreachable!("handled above")
-        }
+        JobKind::InstallModel | JobKind::Index | JobKind::InstallFaceModels | JobKind::Faces
+        | JobKind::InstallSensitiveModel | JobKind::Sensitive => unreachable!("handled above"),
     };
     drop(sorter);
     if job.kind != JobKind::Simulate {

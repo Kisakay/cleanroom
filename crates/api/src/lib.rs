@@ -129,6 +129,10 @@ pub enum JobKind {
     InstallFaceModels,
     /// Find faces in photos not scanned yet and group them into people.
     Faces,
+    /// Download the sensitive picture detector (checked by SHA-256).
+    InstallSensitiveModel,
+    /// Rate photos not rated yet for sensitive content, then apply the content rules.
+    Sensitive,
 }
 
 /// `POST /api/v1/jobs`
@@ -194,6 +198,8 @@ impl JobKind {
             JobKind::Index => "index",
             JobKind::InstallFaceModels => "install_face_models",
             JobKind::Faces => "faces",
+            JobKind::InstallSensitiveModel => "install_sensitive_model",
+            JobKind::Sensitive => "sensitive",
         }
     }
 
@@ -207,6 +213,8 @@ impl JobKind {
             JobKind::Index,
             JobKind::InstallFaceModels,
             JobKind::Faces,
+            JobKind::InstallSensitiveModel,
+            JobKind::Sensitive,
         ]
             .into_iter().find(|kind| kind.as_str() == value)
     }
@@ -688,12 +696,47 @@ pub struct SearchResults {
     pub images: i64,
 }
 
-/// `GET /api/v1/labels`: a content filter and how many photos it holds.
+/// `GET /api/v1/labels`: a content label (a filter, and optionally a rule) and how many photos it holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LabelCount {
     pub id: String,
     pub name: String,
     pub count: i64,
+    /// `search` (described by phrases) or `sensitive` (the sensitive picture detector).
+    #[serde(default)]
+    pub kind: String,
+    /// What the label shows, in a few phrases (any language works; English phrases are the most precise).
+    #[serde(default)]
+    pub prompts: Vec<String>,
+    /// Its photos are blurred wherever they are shown, until revealed.
+    #[serde(default)]
+    pub blur: bool,
+    /// Its photos are sent to this album, including photos imported later.
+    #[serde(default)]
+    pub album_id: Option<i64>,
+}
+
+/// `POST /api/v1/labels`, `PATCH /api/v1/labels/{id}`: only what is given changes. `album_id: 0` removes the rule's
+/// album.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveLabel {
+    pub name: Option<String>,
+    pub prompts: Option<Vec<String>>,
+    pub blur: Option<bool>,
+    pub album_id: Option<i64>,
+}
+
+/// `GET /api/v1/sensitive/status`: the sensitive picture detector and how much of the library it has rated.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SensitiveStatus {
+    pub available: bool,
+    pub installed: bool,
+    pub label: String,
+    pub licence: String,
+    pub size: u64,
+    pub scanned: i64,
+    pub images: i64,
+    pub sensitive: i64,
 }
 
 // --------------------------------------------------------------------------- people

@@ -128,9 +128,10 @@ async fn photos_are_indexed_then_found_by_words_and_by_likeness() {
     // Content filters: every label is listed; none of these test pictures stands out for one.
     let (_, _, body) = send(&router, "GET", "/api/v1/labels", t, None).await;
     let labels: Vec<cleanroom_api::LabelCount> = serde_json::from_slice(&body).unwrap();
-    assert!(labels.len() >= 10 && labels.iter().any(|l| l.id == "pets"));
-    assert_eq!(send(&router, "GET", "/api/v1/labels/pets", t, None).await.0, StatusCode::OK);
-    assert_eq!(send(&router, "GET", "/api/v1/labels/unicorns", t, None).await.0, StatusCode::NOT_FOUND);
+    let pets = labels.iter().find(|l| l.name == "Pets").expect("a library starts with its labels");
+    assert!(labels.len() >= 10 && labels.iter().any(|l| l.kind == "sensitive" && l.blur));
+    assert_eq!(send(&router, "GET", &format!("/api/v1/labels/{}", pets.id), t, None).await.0, StatusCode::OK);
+    assert_eq!(send(&router, "GET", "/api/v1/labels/999999", t, None).await.0, StatusCode::NOT_FOUND);
 
     assert_eq!(send(&router, "GET", "/api/v1/search?q=%20", t, None).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(send(&router, "GET", "/api/v1/similar?path=dedup/none.jpg", t, None).await.0, StatusCode::NOT_FOUND);

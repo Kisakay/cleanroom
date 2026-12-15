@@ -45,3 +45,20 @@ fn the_search_and_face_models_load_in_one_process() {
     let _again = OnnxEmbedder::load(&models, 2).unwrap();
     assert!(faces.detect(&shape(true), 0.9).unwrap().is_empty(), "no face in a red square");
 }
+
+/// Speed of the sensitive picture model in both precisions: `CLEANROOM_NSFW_FILES=<fp32.onnx>:<int8.onnx>`.
+#[test]
+#[ignore = "needs the model files (CLEANROOM_NSFW_FILES)"]
+fn sensitive_picture_model_speed() {
+    let Ok(files) = std::env::var("CLEANROOM_NSFW_FILES") else { return };
+    let pictures: Vec<RgbImage> = (0..16).map(|i| shape(i % 2 == 0)).collect();
+    for file in files.split(':') {
+        let mut detector = cleanroom_ai::nsfw::NsfwDetector::load_file(std::path::Path::new(file), 4).unwrap();
+        detector.probabilities(&pictures[..2]).unwrap();
+        let started = std::time::Instant::now();
+        let scores = detector.probabilities(&pictures).unwrap();
+        let per = started.elapsed().as_secs_f64() * 1e3 / pictures.len() as f64;
+        eprintln!("{file}: {per:.0} ms per picture, scores of plain shapes {:?}", &scores[..2]);
+        assert!(scores.iter().all(|s| *s < 0.5), "plain shapes are not sensitive");
+    }
+}
