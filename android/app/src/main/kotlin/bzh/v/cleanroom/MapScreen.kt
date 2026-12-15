@@ -68,6 +68,14 @@ fun MapScreen(modifier: Modifier) {
         })
         return
     }
+    // Tiles come from the server (which keeps them, see crates/server/src/tiles.rs) through the local relay: the
+    // tile server never sees this phone. Without the relay, straight from OpenStreetMap.
+    val tiles by androidx.compose.runtime.produceState<String?>(null) {
+        value = runCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { unwrap(Native.relayUrl("/api/v1/tiles/")) as String }
+        }.getOrDefault("")
+    }
+    val base = tiles ?: return
     Column(modifier.fillMaxSize()) {
         AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(), factory = { context ->
             Configuration.getInstance().apply {
@@ -77,7 +85,9 @@ fun MapScreen(modifier: Modifier) {
                 osmdroidTileCache = context.cacheDir.resolve("osmdroid/tiles")
             }
             MapView(context).apply {
-                setTileSource(TileSourceFactory.MAPNIK)
+                setTileSource(if (base.isEmpty()) TileSourceFactory.MAPNIK else org.osmdroid.tileprovider.tilesource.XYTileSource(
+                    "Cleanroom", 2, 19, 256, ".png", arrayOf(base),
+                    "© OpenStreetMap contributors"))
                 setMultiTouchControls(true)
                 zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
                 minZoomLevel = 2.0

@@ -1847,10 +1847,10 @@ let map = null, layer = null, pick = null;
 export function map_open(element, on_move, on_pick) {
     map_close();
     map = L.map(element, { worldCopyJump: true, minZoom: 2 }).setView([30, 0], 2);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    // Tiles come through the server, which keeps them (crates/server/src/tiles.rs): the tile server never sees
+    // this browser.
+    L.tileLayer('/api/v1/tiles/{z}/{x}/{y}', {
         maxZoom: 19,
-        // The tile servers ask for a referrer; the dashboard sends none elsewhere.
-        referrerPolicy: 'strict-origin-when-cross-origin',
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
     }).addTo(map);
     layer = L.layerGroup().addTo(map);
