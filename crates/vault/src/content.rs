@@ -1,0 +1,232 @@
+//! File content in independent 4 KiB blocks (PROTOCOL.md, "File content").
+
+use crate::{random, Error, Result};
+use chacha20poly1305::{aead::AeadInPlace, Key, KeyInit, Tag, XChaCha20Poly1305, XNonce};
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+use zeroize::Zeroize;
+
+/// Plaintext bytes per block.
+pub const BLOCK: u64 = 4096;
+/// Nonce and tag added to each block.
+pub const OVERHEAD: u64 = 40;
+const SLOT: u64 = BLOCK + OVERHEAD;
+const MAGIC: &[u8; 4] = b"CRV1";
+/// Magic and file id, before the first block.
+pub const HEAD: u64 = 20;
+/// Gaps (a write past the end, a truncate that grows) are filled with encrypted zeros this many bytes at a time.
+const FILL: u64 = 1 << 20;
+
+/// Plaintext size of a file whose ciphertext is `len` bytes.
+pub fn plain_size(len: u64) -> Result<u64> {
+    if len == 0 {
+        return Ok(0);
+    }
+    if len < HEAD {
+        return Err(Error::Tampered("file content"));
+    }
+    let body = len - HEAD;
+    match (body / SLOT, body % SLOT) {
+        (full, 0) => Ok(full * BLOCK),
+        (_, rest) if rest <= OVERHEAD => Err(Error::Tampered("file content")),
+        (full, rest) => Ok(full * BLOCK + rest - OVERHEAD),
+    }
+}
+
+/// Ciphertext size of a file of `plain` bytes.
+pub fn cipher_size(plain: u64) -> u64 {
+    match plain {
+        0 => 0,
+        _ => HEAD + plain / BLOCK * SLOT + if !plain.is_multiple_of(BLOCK) { plain % BLOCK + OVERHEAD } else { 0 },
+    }
+}
+
+/// Reads and writes the plaintext of one encrypted file, starting `base` bytes into it. Callers serialise writes
+/// to the same file.
+pub struct Content<'a> {
+    cipher: XChaCha20Poly1305,
+    file: &'a File,
+    base: u64,
+}
+
+impl<'a> Content<'a> {
+    pub fn new(key: &[u8; 32], file: &'a File, base: u64) -> Content<'a> {
+        Content { cipher: XChaCha20Poly1305::new(Key::from_slice(key)), file, base }
+    }
+
+    /// Plaintext size.
+    pub fn len(&self) -> Result<u64> {
+        plain_size(self.file.metadata()?.len().saturating_sub(self.base))
+    }
+
+    pub fn is_empty(&self) -> Result<bool> {
+        Ok(self.len()? == 0)
+    }
+
+    fn id(&self) -> Result<[u8; 16]> {
+        let mut head = [0u8; HEAD as usize];
+        self.file.read_exact_at(&mut head, self.base)?;
+        if &head[..4] != MAGIC {
+            return Err(Error::Tampered("file header"));
+        }
+        Ok(head[4..].try_into().expect("16 bytes"))
+    }
+
+    fn id_or_new(&self, size: u64) -> Result<[u8; 16]> {
+        if size > 0 {
+            return self.id();
+        }
+        let id: [u8; 16] = random();
+        self.file.write_all_at(&[MAGIC.as_slice(), &id].concat(), self.base)?;
+        Ok(id)
+    }
+
+    fn at(&self, index: u64) -> u64 {
+        self.base + HEAD + index * SLOT
+    }
+
+    fn ad(id: &[u8; 16], index: u64) -> [u8; 24] {
+        let mut ad = [0u8; 24];
+        ad[..16].copy_from_slice(id);
+        ad[16..].copy_from_slice(&index.to_be_bytes());
+        ad
+    }
+
+    fn open(&self, id: &[u8; 16], index: u64, sealed: &mut [u8], out: &mut Vec<u8>) -> Result<()> {
+        if sealed.len() as u64 <= OVERHEAD {
+            return Err(Error::Tampered("file content"));
+        }
+        let (nonce, rest) = sealed.split_at_mut(24);
+        let (body, tag) = rest.split_at_mut(rest.len() - 16);
+        self.cipher
+            .decrypt_in_place_detached(XNonce::from_slice(nonce), &Self::ad(id, index), body, Tag::from_slice(tag))
+            .map_err(|_| Error::Tampered("file content"))?;
+        out.extend_from_slice(body);
+        body.zeroize();
+        Ok(())
+    }
+
+    fn seal(&self, id: &[u8; 16], index: u64, plain: &[u8], out: &mut Vec<u8>) {
+        let nonce: [u8; 24] = random();
+        out.extend_from_slice(&nonce);
+        let start = out.len();
+        out.extend_from_slice(plain);
+        let tag = self
+            .cipher
+            .encrypt_in_place_detached(XNonce::from_slice(&nonce), &Self::ad(id, index), &mut out[start..])
+            .expect("a block always encrypts");
+        out.extend_from_slice(&tag);
+    }
+
+    /// Decrypts blocks `first..=last` of a file of `size` plaintext bytes.
+    fn blocks(&self, id: &[u8; 16], first: u64, last: u64, size: u64) -> Result<Vec<u8>> {
+        let end = self.at(last + 1).min(self.base + cipher_size(size));
+        let mut sealed = vec![0u8; (end - self.at(first)) as usize];
+        self.file.read_exact_at(&mut sealed, self.at(first))?;
+        let mut plain = Vec::with_capacity(sealed.len());
+        for (i, block) in sealed.chunks_mut(SLOT as usize).enumerate() {
+            self.open(id, first + i as u64, block, &mut plain)?;
+        }
+        Ok(plain)
+    }
+
+    /// Up to `len` plaintext bytes from `offset`; fewer at the end of the file.
+    pub fn read(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
+        let size = self.len()?;
+        if offset >= size || len == 0 {
+            return Ok(Vec::new());
+        }
+        let end = (offset + len as u64).min(size);
+        let first = offset / BLOCK;
+        let mut plain = self.blocks(&self.id()?, first, (end - 1) / BLOCK, size)?;
+        let start = (offset - first * BLOCK) as usize;
+        let out = plain[start..start + (end - offset) as usize].to_vec();
+        plain.zeroize();
+        Ok(out)
+    }
+
+    /// Writes `data` at `offset`, filling any gap after the current end with zeros.
+    pub fn write(&self, offset: u64, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let size = self.len()?;
+        let id = self.id_or_new(size)?;
+        let size = self.fill(&id, size, offset)?;
+        self.write_within(&id, offset, data, size)
+    }
+
+    /// Grows a file of `size` bytes to `target` with zeros.
+    fn fill(&self, id: &[u8; 16], mut size: u64, target: u64) -> Result<u64> {
+        while size < target {
+            let n = (target - size).min(FILL);
+            self.write_within(id, size, &vec![0; n as usize], size)?;
+            size += n;
+        }
+        Ok(size)
+    }
+
+    /// A write starting at or before the end (`offset <= size`).
+    fn write_within(&self, id: &[u8; 16], offset: u64, data: &[u8], size: u64) -> Result<()> {
+        let end = offset + data.len() as u64;
+        let (first, last) = (offset / BLOCK, (end - 1) / BLOCK);
+        // The blocks touched that already exist are decrypted first, so the bytes around the write are kept.
+        let mut plain = match size {
+            0 => Vec::new(),
+            _ if first > (size - 1) / BLOCK => Vec::new(),
+            _ => self.blocks(id, first, last.min((size - 1) / BLOCK), size)?,
+        };
+        let start = (offset - first * BLOCK) as usize;
+        if plain.len() < start + data.len() {
+            plain.resize(start + data.len(), 0);
+        }
+        plain[start..start + data.len()].copy_from_slice(data);
+        let mut sealed = Vec::with_capacity(plain.len() + plain.len().div_ceil(BLOCK as usize) * OVERHEAD as usize);
+        for (i, block) in plain.chunks(BLOCK as usize).enumerate() {
+            self.seal(id, first + i as u64, block, &mut sealed);
+        }
+        plain.zeroize();
+        self.file.write_all_at(&sealed, self.at(first))?;
+        Ok(())
+    }
+
+    /// Cuts or extends (with zeros) the plaintext to `target` bytes.
+    pub fn truncate(&self, target: u64) -> Result<()> {
+        let size = self.len()?;
+        if target == size {
+            return Ok(());
+        }
+        if target > size {
+            let id = self.id_or_new(size)?;
+            self.fill(&id, size, target)?;
+            return Ok(());
+        }
+        if !target.is_multiple_of(BLOCK) {
+            // The new last block is rewritten shorter.
+            let id = self.id()?;
+            let index = target / BLOCK;
+            let mut plain = self.blocks(&id, index, index, size)?;
+            let mut sealed = Vec::new();
+            self.seal(&id, index, &plain[..(target % BLOCK) as usize], &mut sealed);
+            plain.zeroize();
+            self.file.write_all_at(&sealed, self.at(index))?;
+        }
+        self.file.set_len(self.base + cipher_size(target))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_round_trip() {
+        for plain in [0, 1, 40, 41, 4095, 4096, 4097, 8192, 8193, 1 << 30] {
+            assert_eq!(plain_size(cipher_size(plain)).unwrap(), plain, "{plain}");
+        }
+        for bad in [1, 19, 21, 60, 20 + 4136 + 40] {
+            assert!(plain_size(bad).is_err(), "{bad}");
+        }
+    }
+}

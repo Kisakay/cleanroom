@@ -1,0 +1,32 @@
+[package]
+name = "cleanroom-vault"
+description = "Cleanroom encrypted library: 24-word master key, XChaCha20-Poly1305 blocks, AES-SIV names, X-Wing (ML-KEM-768 + X25519) sealed inbox, mounted in RAM with FUSE."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aes-siv = "0.7"
+argon2.workspace = true
+base64 = "0.22"
+bip39 = { version = "3", features = ["zeroize"] }
+chacha20poly1305 = "0.10"
+getrandom.workspace = true
+hkdf = "0.12"
+hmac.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+x-wing = { version = "0.1.1", features = ["getrandom", "zeroize"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+fastrand.workspace = true
+tempfile.workspace = true
