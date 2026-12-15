@@ -19,3 +19,5 @@ rpassword.workspace = true
 cleanroom-api.workspace = true
 cleanroom-client.workspace = true
 tokio.workspace = true
+cleanroom-vault = { path = "../vault" }
+zeroize = "1"

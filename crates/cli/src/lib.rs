@@ -38,10 +38,11 @@ use cleanroom_core::util::{self, Callback, Flag};
 pub const COMMANDS: &[&str] = &[
     "import", "clean-source", "clear-duplicates", "find-duplicates", "verify", "reorganize", "backup", "simulate",
     "dedupe", "undo-dedupe", "storage", "compact", "clean-cache", "date", "merge", "stats", "watch", "remote", "setup",
-    "login", "logout", "server", "help",
+    "login", "logout", "server", "vault", "help",
 ];
 
 mod remote;
+mod vault;
 
 #[derive(Parser)]
 #[command(name = "cleanroom", version, about = "Import and manage a Cleanroom photo library")]
@@ -191,6 +192,11 @@ enum Command {
         #[command(subcommand)]
         action: remote::ServerAction,
     },
+    /// encrypted library: create, mount in RAM, seal files while locked, passphrase
+    Vault {
+        #[command(subcommand)]
+        action: vault::VaultAction,
+    },
 }
 
 fn sensitivities() -> clap::builder::PossibleValuesParser {
@@ -309,6 +315,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Login { .. } => "login",
         Command::Logout { .. } => "logout",
         Command::Server { .. } => "server",
+        Command::Vault { .. } => "vault",
     }
 }
 
@@ -403,6 +410,7 @@ fn execute(command: Command, cancel: Flag) -> Result<Value> {
         }
         Command::Logout { remote } => return remote::logout(remote),
         Command::Server { remote, action } => return remote::server(remote, action),
+        Command::Vault { action } => return vault::vault(action),
     })
 }
 
