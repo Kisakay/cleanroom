@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use cleanroom_api::{
-    AiStatus, Album, ApiError, AuditEntry, FaceStatus, LabelCount, MediaDetails, Person, SearchResults, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
+    AiStatus, Album, ApiError, AuditEntry, FaceStatus, LabelCount, MediaDetails, Person, SearchResults, SensitiveStatus, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Progress, Share,
     SharedAlbum,
 };
 use gloo_net::http::{Request, Response};
@@ -89,6 +89,7 @@ enum Page {
     Gallery,
     Albums,
     People,
+    Filters,
     Review,
     Storage,
     Admin,
@@ -173,6 +174,9 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
     let page = RwSignal::new(Page::Dashboard);
     let viewer: ViewerState = RwSignal::new(None);
     provide_context(viewer);
+    let blur = Blur { blurred: RwSignal::new(Default::default()), revealed: RwSignal::new(Default::default()) };
+    blur.reload();
+    provide_context(blur);
     let sign_out = move |_| {
         spawn_local(async move {
             let _ = post_empty("/api/v1/auth/logout").await;
@@ -188,7 +192,7 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
     view! {
         <header>
             <div class="brand">"clean"<span>"room"</span></div>
-            <nav>{tab(Page::Dashboard, "Dashboard")}{tab(Page::Gallery, "Gallery")}{tab(Page::Albums, "Albums")}{tab(Page::People, "People")}{tab(Page::Review, "Review")}{tab(Page::Storage, "Storage")}
+            <nav>{tab(Page::Dashboard, "Dashboard")}{tab(Page::Gallery, "Gallery")}{tab(Page::Albums, "Albums")}{tab(Page::People, "People")}{tab(Page::Filters, "Filters")}{tab(Page::Review, "Review")}{tab(Page::Storage, "Storage")}
                 {move || me.get().is_some_and(|m| m.scopes.contains(&Scope::Admin)).then(|| tab(Page::Admin, "Admin"))}</nav>
             <span class="muted">{move || me.get().map(|m| m.user.username).unwrap_or_default()}</span>
             <button class="secondary" on:click=sign_out>"Sign out"</button>
@@ -199,6 +203,7 @@ fn Shell(me: RwSignal<Option<Me>>) -> impl IntoView {
                 Page::Gallery => view! { <Gallery /> }.into_any(),
                 Page::Albums => view! { <Albums /> }.into_any(),
                 Page::People => view! { <People /> }.into_any(),
+                Page::Filters => view! { <Filters /> }.into_any(),
                 Page::Review => view! { <Review /> }.into_any(),
                 Page::Storage => view! { <StoragePage /> }.into_any(),
                 Page::Admin => view! { <Admin /> }.into_any(),
@@ -217,6 +222,7 @@ fn Dashboard() -> impl IntoView {
     let stats = RwSignal::new(None::<LibraryStats>);
     let ai = RwSignal::new(None::<AiStatus>);
     let faces = RwSignal::new(None::<FaceStatus>);
+    let sensitive = RwSignal::new(None::<SensitiveStatus>);
     let jobs = RwSignal::new(Vec::<Job>::new());
     let progress = RwSignal::new(HashMap::<i64, Progress>::new());
     let live = RwSignal::new(false);
@@ -235,6 +241,9 @@ fn Dashboard() -> impl IntoView {
             }
             if let Ok(status) = get::<FaceStatus>("/api/v1/faces").await {
                 faces.set(Some(status));
+            }
+            if let Ok(status) = get::<SensitiveStatus>("/api/v1/sensitive/status").await {
+                sensitive.set(Some(status));
             }
         });
     };
@@ -330,6 +339,25 @@ fn Dashboard() -> impl IntoView {
                 }}
             </div>
         })}
+        {move || sensitive.get().filter(|status| status.available).map(|status| view! {
+            <h2>"Sensitive pictures"</h2>
+            <div class="card row">
+                {if !status.installed {
+                    view! {
+                        <p>{format!("Find sexual or explicit pictures with {} ({}), on this server, to blur them or \
+                                     send them to an album (see Filters).", status.label, human_size(status.size as i64))}<br />
+                           <span class="muted">{status.licence.clone()}</span></p>
+                        <button on:click=move |_| start(JobKind::InstallSensitiveModel)>"Install the detector"</button>
+                    }.into_any()
+                } else {
+                    let complete = status.scanned >= status.images;
+                    view! {
+                        <p>{format!("{} of {} photos checked; {} sensitive.", status.scanned, status.images, status.sensitive)}</p>
+                        <button disabled=complete on:click=move |_| start(JobKind::Sensitive)>"Check photos"</button>
+                    }.into_any()
+                }}
+            </div>
+        })}
         {move || faces.get().filter(|status| status.available).map(|status| view! {
             <h2>"Faces"</h2>
             <div class="card row">
@@ -396,6 +424,7 @@ fn Dashboard() -> impl IntoView {
 #[component]
 fn Gallery() -> impl IntoView {
     let viewer = use_viewer();
+    let blur = use_blur();
     let items = RwSignal::new(Vec::<MediaItem>::new());
     let total = RwSignal::new(0i64);
     let error = RwSignal::new(None::<String>);
@@ -497,13 +526,19 @@ fn Gallery() -> impl IntoView {
             <div class="grid">
                 {results.hits.into_iter().enumerate().map(|(index, hit)| {
                     let path = hit.item.path.clone();
+                    let (shown, veiled) = (hit.item.path.clone(), hit.item.path.clone());
                     let open = move |_| {
+                        if blur.hidden(&veiled) {
+                            return blur.reveal(&veiled);
+                        }
                         let list = found.get_untracked().map(|(_, r)| r.hits.into_iter().map(|h| h.item).collect()).unwrap_or_default();
                         viewer.set(Some((list, index)));
                     };
+                    let hint = hit.item.path.clone();
                     view! {
                         <figure>
-                            <img src=thumbnail_url(&hit.item.path) alt="" loading="lazy" style="cursor:zoom-in" on:click=open />
+                            <img src=move || blur.thumbnail(&shown) alt="" loading="lazy" style="cursor:zoom-in"
+                                 title=move || blur.hint(&hint) on:click=open />
                             <figcaption>{hit.item.date.clone().unwrap_or_else(|| "Unknown date".into())}
                                 " " <button class="secondary" on:click=move |_| similar(path.clone())>"Similar"</button></figcaption>
                         </figure>
@@ -517,10 +552,13 @@ fn Gallery() -> impl IntoView {
                 let name = item.path.rsplit('/').next().unwrap_or_default().to_string();
                 let caption = item.date.clone().unwrap_or_else(|| "Unknown date".into());
                 let path = item.path.clone();
+                let (shown, veiled, hint) = (item.path.clone(), item.path.clone(), item.path.clone());
+                let _ = src;
                 view! {
                     <figure>
-                        <img src=src alt=name.clone() loading="lazy" style="cursor:zoom-in"
-                             on:click=move |_| viewer.set(Some((items.get_untracked(), index))) />
+                        <img src=move || blur.thumbnail(&shown) alt=name.clone() loading="lazy" style="cursor:zoom-in"
+                             title=move || blur.hint(&hint)
+                             on:click=move |_| if blur.hidden(&veiled) { blur.reveal(&veiled) } else { viewer.set(Some((items.get_untracked(), index))) } />
                         <figcaption title=name>{caption}
                             " " <button class="secondary" on:click=move |_| similar(path.clone())>"Similar"</button></figcaption>
                     </figure>
@@ -624,6 +662,7 @@ fn Albums() -> impl IntoView {
 #[component]
 fn AlbumView(album: Album, back: impl Fn() + Clone + Send + Sync + 'static) -> impl IntoView {
     let viewer = use_viewer();
+    let blur = use_blur();
     let id = album.id;
     let items = RwSignal::new(Vec::<MediaItem>::new());
     let link = RwSignal::new(None::<String>);
@@ -670,13 +709,16 @@ fn AlbumView(album: Album, back: impl Fn() + Clone + Send + Sync + 'static) -> i
         })}
         {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
         <div class="grid" style="margin-top:1rem">
-            {move || items.get().into_iter().enumerate().map(|(index, item)| view! {
+            {move || items.get().into_iter().enumerate().map(|(index, item)| {
+                let (shown, veiled, hint) = (item.path.clone(), item.path.clone(), item.path.clone());
+                view! {
                 <figure>
-                    <img src=format!("/api/v1/thumbnail?path={}", query_encode(&item.path)) alt="" loading="lazy"
-                         style="cursor:zoom-in" on:click=move |_| viewer.set(Some((items.get_untracked(), index))) />
+                    <img src=move || blur.thumbnail(&shown) alt="" loading="lazy" title=move || blur.hint(&hint)
+                         style="cursor:zoom-in"
+                         on:click=move |_| if blur.hidden(&veiled) { blur.reveal(&veiled) } else { viewer.set(Some((items.get_untracked(), index))) } />
                     <figcaption>{item.date.clone().unwrap_or_else(|| "Unknown date".into())}</figcaption>
                 </figure>
-            }).collect_view()}
+            }}).collect_view()}
         </div>
     }
 }
@@ -1107,6 +1149,7 @@ fn face_url(face: Option<i64>) -> Option<String> {
 #[component]
 fn People() -> impl IntoView {
     let viewer = use_viewer();
+    let blur = use_blur();
     let people = RwSignal::new(Vec::<Person>::new());
     let open = RwSignal::new(None::<Person>);
     let photos = RwSignal::new(Vec::<MediaItem>::new());
@@ -1191,13 +1234,16 @@ fn People() -> impl IntoView {
                     <button class="secondary" on:click=move |_| change(serde_json::json!({"hidden": true}))>"Hide"</button>
                 </div>
                 <div class="grid" style="margin-top:1rem">
-                    {move || photos.get().into_iter().enumerate().map(|(index, item)| view! {
+                    {move || photos.get().into_iter().enumerate().map(|(index, item)| {
+                        let (shown, veiled, hint) = (item.path.clone(), item.path.clone(), item.path.clone());
+                        view! {
                         <figure>
-                            <img src=thumbnail_url(&item.path) alt="" loading="lazy" style="cursor:zoom-in"
-                                 on:click=move |_| viewer.set(Some((photos.get_untracked(), index))) />
+                            <img src=move || blur.thumbnail(&shown) alt="" loading="lazy" style="cursor:zoom-in"
+                                 title=move || blur.hint(&hint)
+                                 on:click=move |_| if blur.hidden(&veiled) { blur.reveal(&veiled) } else { viewer.set(Some((photos.get_untracked(), index))) } />
                             <figcaption>{item.date.clone().unwrap_or_else(|| "Unknown date".into())}</figcaption>
                         </figure>
-                    }).collect_view()}
+                    }}).collect_view()}
                 </div>
             }
         }>
@@ -1243,6 +1289,7 @@ fn megapixels_line(item: &MediaItem) -> Option<String> {
 #[component]
 fn Viewer() -> impl IntoView {
     let viewer = use_viewer();
+    let blur = use_blur();
     let details = RwSignal::new(None::<MediaDetails>);
     let error = RwSignal::new(None::<String>);
     let current = move || viewer.get().and_then(|(list, index)| list.get(index).cloned());
@@ -1299,7 +1346,12 @@ fn Viewer() -> impl IntoView {
             <div class="viewer-stage" on:click=move |_| close()>
                 {move || current().map(|item| {
                     let path = query_encode(&item.path);
-                    if item.kind.as_deref() == Some("video") {
+                    if blur.hidden(&item.path) {
+                        view! {
+                            <img src=format!("/api/v1/media/preview?path={path}&blur=1") alt="A sensitive photo, blurred"
+                                 on:click=|event| event.stop_propagation() />
+                        }.into_any()
+                    } else if item.kind.as_deref() == Some("video") {
                         view! {
                             <video controls autoplay src=format!("/api/v1/media/original?path={path}")
                                    on:click=|event| event.stop_propagation()></video>
@@ -1325,7 +1377,11 @@ fn Viewer() -> impl IntoView {
                     let rating = item.rating.unwrap_or(0);
                     let name = item.path.rsplit('/').next().unwrap_or_default().to_string();
                     let download = format!("/api/v1/media/original?path={}", query_encode(&item.path));
+                    let (veiled, shown) = (item.path.clone(), item.path.clone());
                     view! {
+                        <Show when=move || blur.hidden(&shown)>
+                            <p><button on:click={let p = veiled.clone(); move |_| blur.reveal(&p)}>"Show this sensitive photo"</button></p>
+                        </Show>
                         <h2 style="word-break:break-all">{name.clone()}</h2>
                         <p>{item.date.clone().unwrap_or_else(|| "Unknown date".into())}</p>
                         {item.camera.clone().map(|camera| view! { <p class="muted">{camera}</p> })}
@@ -1355,5 +1411,199 @@ fn Viewer() -> impl IntoView {
                 <p class="muted" style="font-size:.85rem">"← → to browse · F favourite · Esc to close"</p>
             </aside>
         </div>
+    }
+}
+
+// --------------------------------------------------------------------------- blurring
+
+/// Photos to blur (labels that blur) and those revealed in this tab, shared by every page.
+#[derive(Clone, Copy)]
+struct Blur {
+    blurred: RwSignal<std::collections::HashSet<String>>,
+    revealed: RwSignal<std::collections::HashSet<String>>,
+}
+
+impl Blur {
+    fn reload(self) {
+        spawn_local(async move {
+            if let Ok(paths) = get::<Vec<String>>("/api/v1/sensitive").await {
+                self.blurred.set(paths.into_iter().collect());
+            }
+        });
+    }
+
+    fn hidden(self, path: &str) -> bool {
+        self.blurred.with(|b| b.contains(path)) && !self.revealed.with(|r| r.contains(path))
+    }
+
+    fn reveal(self, path: &str) {
+        self.revealed.update(|r| {
+            r.insert(path.to_string());
+        });
+    }
+
+    /// The thumbnail to show: blurred by the server while hidden, so the picture itself is not even downloaded.
+    fn thumbnail(self, path: &str) -> String {
+        if self.hidden(path) { format!("{}&blur=1", thumbnail_url(path)) } else { thumbnail_url(path) }
+    }
+
+    fn hint(self, path: &str) -> String {
+        if self.hidden(path) { "Sensitive photo: click to show it".into() } else { String::new() }
+    }
+}
+
+fn use_blur() -> Blur {
+    expect_context::<Blur>()
+}
+
+// --------------------------------------------------------------------------- filters and rules
+
+#[component]
+fn Filters() -> impl IntoView {
+    let blur = use_blur();
+    let labels = RwSignal::new(Vec::<LabelCount>::new());
+    let albums = RwSignal::new(Vec::<Album>::new());
+    let error = RwSignal::new(None::<String>);
+    let saved = RwSignal::new(None::<String>);
+    let load = move || spawn_local(async move {
+        match get::<Vec<LabelCount>>("/api/v1/labels").await {
+            Ok(list) => labels.set(list),
+            Err(message) => error.set(Some(message)),
+        }
+        if let Ok(list) = get::<Vec<Album>>("/api/v1/albums?order=name").await {
+            albums.set(list.into_iter().filter(|a| a.kind != "smart").collect());
+        }
+    });
+    load();
+    let after = move |message: String| {
+        saved.set(Some(message));
+        error.set(None);
+        load();
+        blur.reload();
+    };
+    let (new_name, set_new_name) = signal(String::new());
+    let (new_phrases, set_new_phrases) = signal(String::new());
+    let (new_blur, set_new_blur) = signal(false);
+    let (new_album, set_new_album) = signal(0i64);
+    let create = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let prompts: Vec<String> = new_phrases.get_untracked().lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+        let body = serde_json::json!({"name": new_name.get_untracked(), "prompts": prompts, "blur": new_blur.get_untracked(),
+                                     "album_id": Some(new_album.get_untracked()).filter(|a| *a > 0)});
+        spawn_local(async move {
+            match post::<_, LabelCount>("/api/v1/labels", &body).await {
+                Ok(label) => {
+                    set_new_name.set(String::new());
+                    set_new_phrases.set(String::new());
+                    after(format!("“{}” created: {} photos.", label.name, label.count));
+                }
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    };
+    let album_options = move |chosen: Option<i64>| {
+        let mut options = vec![view! { <option value="0" selected=chosen.is_none()>"No album"</option> }.into_any()];
+        for album in albums.get() {
+            options.push(view! {
+                <option value=album.id.to_string() selected=chosen == Some(album.id)>{album.name.clone()}</option>
+            }.into_any());
+        }
+        options
+    };
+    view! {
+        <h1>"Filters and rules"</h1>
+        <p class="muted">"Each filter groups the photos that match its description. A filter can blur its photos everywhere \
+                         (click one to show it) and send its photos to an album, including photos imported later; a photo \
+                         you take out of that album stays out. Describe a filter in a few short phrases: any language \
+                         works, English is the most precise."</p>
+        {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+        {move || saved.get().map(|message| view! { <p class="card" role="status">{message}</p> })}
+        <form class="card" on:submit=create>
+            <h2 style="margin-top:0">"New filter"</h2>
+            <div class="row">
+                <div>
+                    <label for="filter-name">"Name"</label>
+                    <input id="filter-name" required prop:value=new_name on:input=move |ev| set_new_name.set(event_target_value(&ev)) />
+                </div>
+                <div style="flex:0;min-width:200px">
+                    <label for="filter-album">"Send to album"</label>
+                    <select id="filter-album" on:change=move |ev| set_new_album.set(event_target_value(&ev).parse().unwrap_or(0))>
+                        {move || album_options(None)}
+                    </select>
+                </div>
+            </div>
+            <label for="filter-phrases">"What it shows (one phrase per line)"</label>
+            <textarea id="filter-phrases" rows="3" placeholder="a birthday cake with candles"
+                      prop:value=new_phrases on:input=move |ev| set_new_phrases.set(event_target_value(&ev))></textarea>
+            <p class="row">
+                <label class="check"><input type="checkbox" prop:checked=new_blur on:change=move |ev| set_new_blur.set(event_target_checked(&ev)) />
+                    " Blur these photos"</label>
+                <button type="submit">"Create the filter"</button>
+            </p>
+        </form>
+        {move || labels.get().into_iter().map(|label| {
+            let id = label.id.clone();
+            let detector = label.kind == "sensitive";
+            let (name, set_name) = signal(label.name.clone());
+            let (phrases, set_phrases) = signal(label.prompts.join("\n"));
+            let (blurs, set_blurs) = signal(label.blur);
+            let (album, set_album) = signal(label.album_id.unwrap_or(0));
+            let save_id = id.clone();
+            let save = move |_| {
+                let mut body = serde_json::json!({"name": name.get_untracked(), "blur": blurs.get_untracked(),
+                                                  "album_id": album.get_untracked()});
+                if !detector {
+                    let prompts: Vec<String> = phrases.get_untracked().lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+                    body["prompts"] = serde_json::json!(prompts);
+                }
+                let id = save_id.clone();
+                spawn_local(async move {
+                    match send_json(Request::patch(&format!("/api/v1/labels/{id}")), &body).await {
+                        Ok(()) => after("Saved: the rules are being applied.".into()),
+                        Err(message) => error.set(Some(message)),
+                    }
+                });
+            };
+            let remove = move |_| {
+                let id = id.clone();
+                spawn_local(async move {
+                    match delete(&format!("/api/v1/labels/{id}")).await {
+                        Ok(()) => after("Filter removed.".into()),
+                        Err(message) => error.set(Some(message)),
+                    }
+                });
+            };
+            let chosen = label.album_id;
+            view! {
+                <div class="card" style="margin-top:.8rem">
+                    <div class="row">
+                        <div>
+                            <label>"Name"</label>
+                            <input prop:value=name on:input=move |ev| set_name.set(event_target_value(&ev)) />
+                        </div>
+                        <div style="flex:0;min-width:200px">
+                            <label>"Send to album"</label>
+                            <select on:change=move |ev| set_album.set(event_target_value(&ev).parse().unwrap_or(0))>
+                                {move || album_options(chosen)}
+                            </select>
+                        </div>
+                        <span class="muted" style="flex:0;white-space:nowrap">{format!("{} photos", label.count)}</span>
+                    </div>
+                    {if detector {
+                        view! { <p class="muted">"Found by the sensitive picture detector (see the dashboard)."</p> }.into_any()
+                    } else {
+                        view! {
+                            <textarea rows="3" prop:value=phrases on:input=move |ev| set_phrases.set(event_target_value(&ev))></textarea>
+                        }.into_any()
+                    }}
+                    <p class="row">
+                        <label class="check"><input type="checkbox" prop:checked=blurs on:change=move |ev| set_blurs.set(event_target_checked(&ev)) />
+                            " Blur these photos"</label>
+                        <button on:click=save>"Save"</button>
+                        <button class="secondary" on:click=remove>"Remove"</button>
+                    </p>
+                </div>
+            }
+        }).collect_view()}
     }
 }

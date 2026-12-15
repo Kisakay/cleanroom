@@ -95,3 +95,9 @@ progress { width: 100%; accent-color: var(--accent); }
   .viewer-next { right: .6rem; }
   .viewer-info { max-height: 40vh; }
 }
+
+/* Filters page */
+main textarea { width: 100%; font: inherit; padding: .5rem; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); color: var(--text); resize: vertical; }
+label.check { display: inline-flex; align-items: center; gap: .45rem; margin: 0; }
+label.check input { width: auto; margin: 0; }
