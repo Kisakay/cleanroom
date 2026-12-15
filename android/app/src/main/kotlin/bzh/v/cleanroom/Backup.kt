@@ -123,6 +123,8 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
         setProgress(workDataOf("done" to items.size, "total" to items.size, "sent" to sent))
         waitUntilFiled(db, items)
+        // Watching for new photos: arm the next watch, after this run (APPEND: replacing would cancel this run).
+        if (inputData.getBoolean(WATCHING, false)) watch(applicationContext, ExistingWorkPolicy.APPEND_OR_REPLACE)
         remember(applicationContext, if (failed > 0) "$failed failed. Last: $lastError" else null)
         return if (failed > 0) Result.retry() else Result.success(workDataOf("sent" to sent))
     }
@@ -183,17 +185,52 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, request)
         }
 
-        /** Every 6 hours on an unmetered network (Wi-Fi), or never. */
+        private const val WATCH = "backup-new-photos"
+        private const val WATCHING = "watching"
+
+        private fun prefs(context: Context) = context.getSharedPreferences("backup", Context.MODE_PRIVATE)
+
+        /** Wi-Fi only, unless the user allows mobile data. */
+        private fun network(context: Context) =
+            if (prefs(context).getBoolean("mobileData", false)) NetworkType.CONNECTED else NetworkType.UNMETERED
+
+        /**
+         * Automatic backup: new photos and videos are sent as soon as they appear (see [watch]), and a sweep
+         * every 6 hours catches anything missed. `on = false` stops both.
+         */
         fun automatic(context: Context, on: Boolean) {
             val manager = WorkManager.getInstance(context)
             if (!on) {
                 manager.cancelUniqueWork(AUTOMATIC)
+                manager.cancelUniqueWork(WATCH)
                 return
             }
             val request = PeriodicWorkRequestBuilder<BackupWorker>(6, TimeUnit.HOURS)
-                .setConstraints(Constraints(requiredNetworkType = NetworkType.UNMETERED, requiresBatteryNotLow = true))
+                .setConstraints(Constraints(requiredNetworkType = network(context), requiresBatteryNotLow = true))
                 .build()
-            manager.enqueueUniquePeriodicWork(AUTOMATIC, ExistingPeriodicWorkPolicy.KEEP, request)
+            // UPDATE: a change of network setting applies to the sweep already scheduled.
+            manager.enqueueUniquePeriodicWork(AUTOMATIC, ExistingPeriodicWorkPolicy.UPDATE, request)
+            watch(context, ExistingWorkPolicy.REPLACE)
+        }
+
+        /**
+         * Android runs this when MediaStore gains a photo or video (camera, screenshots, downloads...), 15 seconds
+         * after the last change of a burst, so a series of shots is sent together. The run then watches again.
+         */
+        fun watch(context: Context, policy: ExistingWorkPolicy) {
+            if (!prefs(context).getBoolean("automatic", false)) return
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(network(context))
+                .addContentUriTrigger(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true)
+                .addContentUriTrigger(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
+                .setTriggerContentUpdateDelay(java.time.Duration.ofSeconds(15))
+                .setTriggerContentMaxDelay(java.time.Duration.ofMinutes(2))
+                .build()
+            val request = OneTimeWorkRequestBuilder<BackupWorker>()
+                .setConstraints(constraints)
+                .setInputData(workDataOf(WATCHING to true))
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(WATCH, policy, request)
         }
     }
 }

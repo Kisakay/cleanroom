@@ -7,6 +7,8 @@ class CleanroomApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Account.load(this)
+        // Keep watching for new photos after an update or anything that dropped the watch.
+        if (Account.current != null) BackupWorker.watch(this, androidx.work.ExistingWorkPolicy.KEEP)
     }
 }
 

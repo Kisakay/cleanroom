@@ -56,6 +56,7 @@ fun BackupScreen(modifier: Modifier) {
     val prefs = remember { context.getSharedPreferences("backup", Context.MODE_PRIVATE) }
     var allowed by remember { mutableStateOf(granted(context)) }
     var automatic by remember { mutableStateOf(prefs.getBoolean("automatic", false)) }
+    var mobileData by remember { mutableStateOf(prefs.getBoolean("mobileData", false)) }
     var counts by remember { mutableStateOf(emptyMap<String, Int>()) }
     var phoneCount by remember { mutableStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -181,7 +182,23 @@ fun BackupScreen(modifier: Modifier) {
                 prefs.edit().putBoolean("automatic", it).apply()
                 BackupWorker.automatic(context, it)
             })
-            Text("Back up by itself, on Wi-Fi")
+            Column {
+                Text("Back up by itself")
+                Text("New photos and videos are sent as soon as they appear, and everything is checked every 6 hours.",
+                     style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Switch(mobileData, enabled = automatic, onCheckedChange = {
+                mobileData = it
+                prefs.edit().putBoolean("mobileData", it).apply()
+                BackupWorker.automatic(context, automatic)
+            })
+            Column {
+                Text("Also on mobile data")
+                Text(if (mobileData) "Sends right away, Wi-Fi or not." else "Waits for Wi-Fi.",
+                     style = MaterialTheme.typography.bodySmall)
+            }
         }
         Text("Free up space", style = MaterialTheme.typography.titleMedium)
         Text("Removes from the phone the photos and videos that the server confirms are in your library. Android " +
