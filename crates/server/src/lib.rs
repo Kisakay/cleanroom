@@ -13,6 +13,7 @@ pub mod auth;
 pub mod library;
 pub mod jobs;
 pub mod tls;
+pub mod uploads;
 pub mod vault;
 
 use std::convert::Infallible;
@@ -117,6 +118,8 @@ pub fn router(state: Arc<AppState>) -> Router {
     let web = state.web_root.clone();
     let api = Router::new()
         .route("/api/v1/health", get(health))
+        .route("/api/v1/uploads/{sha}", get(uploads::status).put(uploads::upload)
+            .layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/api/v1/places", get(places::places))
         .route("/api/v1/places/photos", get(places::photos))
         .route("/api/v1/vault/status", get(vault::status))

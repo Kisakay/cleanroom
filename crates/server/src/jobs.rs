@@ -309,7 +309,13 @@ fn execute(context: &Context, job: &Job, callback: Callback, cancel: Flag, pause
     let mut sorter = PhotoSorter::with_options(library, options)?;
     let source = job.source.as_deref().map(Path::new);
     let report = match job.kind {
-        // Sources and archives are always kept from the server until authentication exists.
+        // Uploads belong to the server: each is removed once its copy in the library is verified.
+        JobKind::Import if source.is_some_and(|s| s == crate::uploads::folder(library)) => {
+            let report = sorter.process(source.expect("checked"), true, true, false, false)?;
+            crate::uploads::tidy(library);
+            report
+        }
+        // A folder of the server's: sources and archives are always kept.
         JobKind::Import => sorter.import(source.ok_or_else(|| anyhow!("missing source"))?, false, false)?,
         JobKind::Simulate => sorter.simulate(source.ok_or_else(|| anyhow!("missing source"))?)?,
         JobKind::Verify => sorter.verify(false)?,

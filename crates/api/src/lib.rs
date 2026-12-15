@@ -840,3 +840,23 @@ pub struct Place {
     pub first: Option<String>,
     pub last: Option<String>,
 }
+
+/// Where a file stands on the server, by its SHA-256: `GET /api/v1/uploads/{sha256}` and the reply to an upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadState {
+    /// In the library: the copy on the phone may go.
+    Stored,
+    /// Received, waiting for the import.
+    Pending,
+    /// Removed from the library on purpose; it is not imported again.
+    Rejected,
+    /// Unknown to the server.
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadStatus {
+    pub sha256: String,
+    pub state: UploadState,
+}

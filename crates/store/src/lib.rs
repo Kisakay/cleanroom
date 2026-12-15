@@ -190,6 +190,17 @@ impl Store {
         })
     }
 
+    /// Whether a file with this SHA-256 (lowercase hex) was imported (`Some(true)`), was rejected (`Some(false)`),
+    /// or is unknown (`None`).
+    pub async fn file_known(&self, sha: &str) -> Result<Option<bool>> {
+        let known = sqlx::query("SELECT 1 FROM known WHERE sha = $1").bind(sha).fetch_optional(&self.pool).await?;
+        if known.is_some() {
+            return Ok(Some(true));
+        }
+        let rejected = sqlx::query("SELECT 1 FROM rejected WHERE sha = $1").bind(sha).fetch_optional(&self.pool).await?;
+        Ok(rejected.map(|_| false))
+    }
+
     /// One page of the gallery.
     pub async fn media_page(&self, query: &MediaQuery) -> Result<MediaPage> {
         self.media_page_hiding(query, &[]).await
