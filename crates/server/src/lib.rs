@@ -5,6 +5,7 @@
 
 pub mod ai;
 pub mod albums;
+pub mod apps;
 pub mod faces;
 pub mod media;
 pub mod places;
@@ -130,6 +131,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/thumbnail", get(thumbnail))
         .route("/api/v1/media/preview", get(media::preview))
         .route("/api/v1/media/original", get(media::original))
+        .route("/api/v1/apps/android", get(apps::android))
+        .route("/api/v1/apps/android/apk", get(apps::android_apk))
         .route("/api/v1/media/details", get(media::details))
         .route("/api/v1/media/update", post(media::update))
         .route("/api/v1/storage", get(library::storage))

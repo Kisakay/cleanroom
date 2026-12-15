@@ -73,3 +73,29 @@ async fn photos_open_large_play_by_ranges_and_take_marks() {
     assert_eq!(send(&router, "POST", "/api/v1/media/update", g, Some(json!({"path": PHOTO, "favorite": true}))).await.0,
                StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn the_android_app_is_published_with_its_hash() {
+    let env = Env::new();
+    let dir = env.tmp.path().join("android");
+    std::env::set_var("CLEANROOM_ANDROID_DIR", &dir);
+    let (state, router) = app(&env.library).await;
+    let token = owner_token(&router, &state).await;
+    assert_eq!(send(&router, "GET", "/api/v1/apps/android", Some(&token), None).await.0, StatusCode::NOT_FOUND);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cleanroom.apk"), b"not really an apk").unwrap();
+    std::fs::write(dir.join("version.json"), br#"{"version_code": 42, "version_name": "3.0.0 (42)"}"#).unwrap();
+    let (code, _, body) = send(&router, "GET", "/api/v1/apps/android", Some(&token), None).await;
+    assert_eq!(code, StatusCode::OK);
+    let release: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(release["version_code"], 42);
+    assert_eq!(release["size"], 17);
+    use sha2::Digest;
+    let sha: String = sha2::Sha256::digest(b"not really an apk").iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(release["sha256"], sha);
+    let (code, content_type, body) = send(&router, "GET", "/api/v1/apps/android/apk", Some(&token), None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(body, b"not really an apk");
+    assert_eq!(content_type, "application/vnd.android.package-archive");
+    assert_eq!(send(&router, "GET", "/api/v1/apps/android/apk", None, None).await.0, StatusCode::UNAUTHORIZED);
+}
