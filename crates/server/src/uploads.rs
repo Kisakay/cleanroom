@@ -162,7 +162,9 @@ async fn queue_import(state: &AppState) {
     if waiting {
         return;
     }
-    let request = JobRequest { kind: JobKind::Import, source: Some(source), sensitivity: None, priority: 0 };
+    // Ahead of the queue: a phone waits for its photos to be filed before it frees its space, and an AI job
+    // (indexing, a sensitive scan) can take hours.
+    let request = JobRequest { kind: JobKind::Import, source: Some(source), sensitivity: None, priority: 10 };
     if let Err(error) = state.jobs.submit(request).await {
         log::warn!("Could not queue the import of uploads: {error}");
     }
