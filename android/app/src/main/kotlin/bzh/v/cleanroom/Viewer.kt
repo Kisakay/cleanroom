@@ -1,5 +1,6 @@
 package bzh.v.cleanroom
 
+import androidx.compose.material.icons.filled.Info
 import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.MediaPlayer
@@ -221,13 +222,15 @@ private fun clock(ms: Int): String {
 /** Full screen: swipe between photos and videos, zoom, play, mark as favourite. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Viewer(items: List<MediaItem>, start: Int, onClose: () -> Unit) {
+fun Viewer(items: List<MediaItem>, start: Int, onClose: () -> Unit, album: Album? = null,
+           onRemoved: (MediaItem) -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val pager = rememberPagerState(initialPage = start) { items.size }
     var zoomed by remember { mutableStateOf(false) }
     var chrome by remember { mutableStateOf(true) }
     var playing by remember { mutableStateOf<Int?>(null) }
     val favourites = remember { mutableStateMapOf<String, Boolean>() }
+    var info by remember { mutableStateOf<MediaItem?>(null) }
     LaunchedEffect(pager.currentPage) {
         zoomed = false
         playing = null
@@ -247,6 +250,10 @@ fun Viewer(items: List<MediaItem>, start: Int, onClose: () -> Unit) {
                             Icon(Icons.Filled.PlayArrow, "Play", Modifier.size(56.dp), tint = Color.White)
                         }
                     }
+                    Blur.hidden(item) -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        RemoteImage(Blur.thumbnail(item), Modifier.fillMaxSize(), crop = false, placeholder = false)
+                        androidx.compose.material3.Button(onClick = { Blur.reveal(item) }) { Text("Show this sensitive photo") }
+                    }
                     else -> Zoomable(onZoomed = { zoomed = it }, onTap = { chrome = !chrome }) {
                         // The thumbnail at once, the 1600 px preview over it when it arrives.
                         RemoteImage(item.thumbnail, Modifier.fillMaxSize(), crop = false, placeholder = false)
@@ -261,6 +268,9 @@ fun Viewer(items: List<MediaItem>, start: Int, onClose: () -> Unit) {
                         .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
                     Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { info = item }) {
+                        Icon(androidx.compose.material.icons.Icons.Filled.Info, "Details", tint = Color.White)
+                    }
                     IconButton(onClick = {
                         favourites[item.path] = !favourite
                         scope.launch {
@@ -272,6 +282,13 @@ fun Viewer(items: List<MediaItem>, start: Int, onClose: () -> Unit) {
                              tint = if (favourite) Color(0xFFFF5A6E) else Color.White)
                     }
                 }
+                info?.let { shown ->
+                    InfoSheet(shown, album, onDismiss = { info = null }, onRemoved = {
+                        info = null
+                        onRemoved(shown)
+                        if (items.size <= 1) onClose()
+                    })
+                }
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0x99000000))
                            .safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(item.name, color = Color.White, style = MaterialTheme.typography.titleSmall)
@@ -282,4 +299,98 @@ fun Viewer(items: List<MediaItem>, start: Int, onClose: () -> Unit) {
             }
         }
     }
+}
+
+/** Details of a photo, its rating, albums and similar photos. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun InfoSheet(item: MediaItem, album: Album?, onDismiss: () -> Unit, onRemoved: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val people by produceState(emptyList<String>(), item.path) { value = runCatching { Api.people(item) }.getOrDefault(emptyList()) }
+    var rating by remember(item.path) { mutableIntStateOf(item.rating ?: 0) }
+    var choosingAlbum by remember { mutableStateOf(false) }
+    var similar by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(item.name, style = MaterialTheme.typography.titleMedium)
+            listOfNotNull(
+                item.date?.replace('T', ' ')?.take(16),
+                item.camera,
+                if (item.width != null && item.height != null) "${item.width} × ${item.height}" else null,
+                item.size?.let { "%.1f MB".format(it / 1e6) },
+                if (item.lat != null && item.lon != null) "%.5f, %.5f".format(item.lat, item.lon) else null,
+            ).forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            if (people.isNotEmpty()) Text("With " + people.joinToString(", "), style = MaterialTheme.typography.bodyMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                (1..5).forEach { star ->
+                    Text(if (star <= rating) "★" else "☆", style = MaterialTheme.typography.headlineSmall,
+                         color = MaterialTheme.colorScheme.primary,
+                         modifier = Modifier.clickable {
+                             val chosen = if (rating == star) 0 else star
+                             rating = chosen
+                             scope.launch { runCatching { Api.setRating(item, chosen) } }
+                         }.padding(4.dp))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.OutlinedButton(onClick = { choosingAlbum = true }) { Text("Add to album") }
+                androidx.compose.material3.OutlinedButton(onClick = {
+                    scope.launch { similar = runCatching { Api.similar(item) }.getOrElse { note = it.message; null } }
+                }) { Text("Similar photos") }
+            }
+            album?.let { current ->
+                androidx.compose.material3.OutlinedButton(onClick = {
+                    scope.launch {
+                        runCatching { Api.removeFromAlbum(current, listOf(item)) }
+                            .onSuccess { onRemoved() }.onFailure { note = it.message }
+                    }
+                }) { Text("Remove from “${current.name}”") }
+            }
+            note?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Spacer(Modifier.size(24.dp))
+        }
+    }
+    if (choosingAlbum) AlbumPicker(item, onDone = { message -> choosingAlbum = false; note = message })
+    similar?.let { list ->
+        Dialog(onDismissRequest = { similar = null },
+               properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                PhotoGrid(Modifier.fillMaxSize().safeDrawingPadding(), load = fixed(list), header = {
+                    Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { similar = null }) { Text("← Back") }
+                        Text("Like ${item.name}", style = MaterialTheme.typography.titleMedium)
+                    }
+                })
+            }
+        }
+    }
+}
+
+/** Puts a photo in an album, or in a new one. */
+@Composable
+private fun AlbumPicker(item: MediaItem, onDone: (String?) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val albums by produceState<List<Album>?>(null) { value = runCatching { Api.albums() }.getOrDefault(emptyList()) }
+    var name by remember { mutableStateOf("") }
+    androidx.compose.material3.AlertDialog(onDismissRequest = { onDone(null) }, title = { Text("Add to album") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            albums.orEmpty().filter { !it.locked }.forEach { album ->
+                Text(album.name, Modifier.fillMaxWidth().clickable {
+                    scope.launch {
+                        val result = runCatching { Api.addToAlbum(album, listOf(item)) }
+                        onDone(result.fold({ "Added to “${album.name}”." }, { it.message }))
+                    }
+                }.padding(vertical = 10.dp), style = MaterialTheme.typography.bodyLarge)
+            }
+            androidx.compose.material3.OutlinedTextField(name, { name = it }, label = { Text("New album") }, singleLine = true)
+        }
+    }, confirmButton = {
+        TextButton(enabled = name.isNotBlank(), onClick = {
+            scope.launch {
+                val result = runCatching { Api.addToAlbum(Api.createAlbum(name.trim()), listOf(item)) }
+                onDone(result.fold({ "Added to the new album “${name.trim()}”." }, { it.message }))
+            }
+        }) { Text("Create and add") }
+    }, dismissButton = { TextButton(onClick = { onDone(null) }) { Text("Cancel") } })
 }

@@ -1,5 +1,7 @@
 package bzh.v.cleanroom
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -61,6 +63,69 @@ object Api {
     suspend fun playable(item: MediaItem): String =
         withContext(Dispatchers.IO) { unwrap(Native.relayUrl(item.original)) as String }
 
+    private fun items(results: JSONObject): List<MediaItem> {
+        val hits = results.getJSONArray("hits")
+        return (0 until hits.length()).map { MediaItem.from(hits.getJSONObject(it).getJSONObject("item")) }
+    }
+
+    /** AI search: what a photo shows, in a few words (any language; English is the most precise). */
+    suspend fun search(text: String): List<MediaItem> = items(get("/api/v1/search?q=${encode(text)}&limit=300") as JSONObject)
+
+    suspend fun similar(item: MediaItem): List<MediaItem> =
+        items(get("/api/v1/similar?path=${encode(item.path)}&limit=60") as JSONObject)
+
+    suspend fun labels(): List<Label> {
+        val list = get("/api/v1/labels") as JSONArray
+        return (0 until list.length()).map { Label.from(list.getJSONObject(it)) }.filter { it.count > 0 }
+    }
+
+    suspend fun labelPhotos(label: Label): List<MediaItem> = items(get("/api/v1/labels/${label.id}?limit=1000") as JSONObject)
+
+    suspend fun people(): List<PersonInfo> {
+        val list = get("/api/v1/people") as JSONArray
+        return (0 until list.length()).map { PersonInfo.from(list.getJSONObject(it)) }.filter { !it.hidden }
+    }
+
+    suspend fun personPhotos(person: PersonInfo, offset: Int, limit: Int): MediaPage =
+        MediaPage.from(get("/api/v1/people/${person.id}/photos?offset=$offset&limit=$limit") as JSONObject)
+
+    suspend fun renamePerson(person: PersonInfo, name: String) = withContext(Dispatchers.IO) {
+        unwrap(Native.call("PATCH", "/api/v1/people/${person.id}", JSONObject().put("name", name).toString()))
+    }
+
+    /** The people recognised in a photo, by name when they have one. */
+    suspend fun people(item: MediaItem): List<String> {
+        val faces = (get("/api/v1/media/details?path=${encode(item.path)}") as JSONObject).optJSONArray("faces") ?: JSONArray()
+        return (0 until faces.length()).map { faces.getJSONObject(it).optString("name").ifEmpty { "Someone" } }
+    }
+
+    suspend fun setRating(item: MediaItem, rating: Int) {
+        post("/api/v1/media/update", JSONObject().put("path", item.path).put("rating", rating))
+    }
+
+    /** Paths the content rules blur (sensitive photos). */
+    suspend fun blurred(): Set<String> {
+        val list = get("/api/v1/sensitive") as JSONArray
+        return (0 until list.length()).map { list.getString(it) }.toSet()
+    }
+
+    suspend fun stats(): JSONObject = get("/api/v1/stats") as JSONObject
+
+    suspend fun jobs(): List<JSONObject> {
+        val list = get("/api/v1/jobs") as JSONArray
+        return (0 until list.length()).map { list.getJSONObject(it) }
+    }
+
+    suspend fun createAlbum(name: String): Album = Album.from(post("/api/v1/albums", JSONObject().put("name", name)) as JSONObject)
+
+    suspend fun addToAlbum(album: Album, items: List<MediaItem>) {
+        post("/api/v1/albums/${album.id}/items", JSONObject().put("paths", JSONArray(items.map { it.path })))
+    }
+
+    suspend fun removeFromAlbum(album: Album, items: List<MediaItem>) {
+        post("/api/v1/albums/${album.id}/items/remove", JSONObject().put("paths", JSONArray(items.map { it.path })))
+    }
+
     suspend fun albums(): List<Album> {
         val list = get("/api/v1/albums") as JSONArray
         return (0 until list.length()).map { Album.from(list.getJSONObject(it)) }
@@ -80,7 +145,8 @@ object Api {
 }
 
 data class MediaItem(val path: String, val kind: String?, val date: String?, val lat: Double?, val lon: Double?,
-                     val favorite: Boolean = false) {
+                     val favorite: Boolean = false, val camera: String? = null, val size: Long? = null,
+                     val width: Int? = null, val height: Int? = null, val rating: Int? = null) {
     val isVideo get() = kind == "video"
     val thumbnail get() = "/api/v1/thumbnail?path=${encode(path)}"
     val preview get() = "/api/v1/media/preview?path=${encode(path)}"
@@ -95,6 +161,11 @@ data class MediaItem(val path: String, val kind: String?, val date: String?, val
             if (json.isNull("lat")) null else json.optDouble("lat"),
             if (json.isNull("lon")) null else json.optDouble("lon"),
             json.optBoolean("favorite"),
+            json.optString("camera").ifEmpty { null }?.takeUnless { json.isNull("camera") },
+            if (json.isNull("size")) null else json.optLong("size"),
+            if (json.isNull("width")) null else json.optInt("width"),
+            if (json.isNull("height")) null else json.optInt("height"),
+            if (json.isNull("rating")) null else json.optInt("rating"),
         )
     }
 }
@@ -125,5 +196,44 @@ data class Place(val lat: Double, val lon: Double, val count: Int, val cover: St
             json.getDouble("lat"), json.getDouble("lon"), json.getInt("count"), json.getString("cover"),
             json.getDouble("south"), json.getDouble("west"), json.getDouble("north"), json.getDouble("east"),
         )
+    }
+}
+
+data class Label(val id: String, val name: String, val count: Int) {
+    companion object {
+        fun from(json: JSONObject) = Label(json.get("id").toString(), json.getString("name"), json.optInt("count"))
+    }
+}
+
+data class PersonInfo(val id: Long, val name: String?, val photos: Int, val coverFace: Long?, val hidden: Boolean) {
+    val label get() = name ?: "Unnamed"
+    val face get() = coverFace?.let { "/api/v1/faces/$it/thumbnail" }
+
+    companion object {
+        fun from(json: JSONObject) = PersonInfo(
+            json.getLong("id"), json.optString("name").ifEmpty { null }?.takeUnless { json.isNull("name") },
+            json.optInt("photos"), if (json.isNull("cover_face")) null else json.optLong("cover_face"),
+            json.optBoolean("hidden"),
+        )
+    }
+}
+
+/** Sensitive photos: blurred everywhere (the server sends a blurred picture) until one is tapped. */
+object Blur {
+    var paths by androidx.compose.runtime.mutableStateOf(emptySet<String>())
+    val revealed = androidx.compose.runtime.mutableStateListOf<String>()
+
+    fun hidden(item: MediaItem) = item.path in paths && item.path !in revealed
+
+    fun thumbnail(item: MediaItem) = if (hidden(item)) "${item.thumbnail}&blur=1" else item.thumbnail
+
+    fun preview(item: MediaItem) = if (hidden(item)) "${item.preview}&blur=1" else item.preview
+
+    fun reveal(item: MediaItem) {
+        if (item.path !in revealed) revealed.add(item.path)
+    }
+
+    suspend fun reload() {
+        runCatching { Api.blurred() }.onSuccess { paths = it }
     }
 }

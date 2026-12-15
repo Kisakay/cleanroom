@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -41,6 +43,10 @@ fun AlbumsScreen(modifier: Modifier) {
     var error by remember { mutableStateOf<String?>(null) }
     var open by remember { mutableStateOf<Album?>(null) }
     var favourites by remember { mutableStateOf<MediaPage?>(null) }
+    var people by remember { mutableStateOf<List<PersonInfo>>(emptyList()) }
+    var person by remember { mutableStateOf<PersonInfo?>(null) }
+    var naming by remember { mutableStateOf(false) }
+    var creating by remember { mutableStateOf(false) }
     var showFavourites by remember { mutableStateOf(false) }
     var asking by remember { mutableStateOf<Album?>(null) }
     var reload by remember { mutableStateOf(0) }
@@ -48,9 +54,28 @@ fun AlbumsScreen(modifier: Modifier) {
         try {
             albums = Api.albums()
             favourites = Api.favorites(0, 1)
+            people = runCatching { Api.people() }.getOrDefault(emptyList())
         } catch (e: Exception) {
             error = e.message
         }
+    }
+    val chosenPerson = person
+    if (chosenPerson != null) {
+        BackHandler { person = null; reload++ }
+        androidx.compose.runtime.key(chosenPerson.id) {
+            PhotoGrid(modifier, load = { offset -> Api.personPhotos(chosenPerson, offset, 300) }, header = {
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { person = null; reload++ }) { Text("← Albums") }
+                    Text(chosenPerson.label, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = { naming = true }) { Text("Name") }
+                }
+            })
+        }
+        if (naming) NameDialog(chosenPerson.name ?: "", onDone = { name ->
+            naming = false
+            if (name != null) person = chosenPerson.copy(name = name)
+        }, save = { name -> Api.renamePerson(chosenPerson, name) })
+        return
     }
     if (showFavourites) {
         BackHandler { showFavourites = false; reload++ }
@@ -65,7 +90,7 @@ fun AlbumsScreen(modifier: Modifier) {
     val shown = open
     if (shown != null) {
         BackHandler { open = null }
-        PhotoGrid(modifier, load = { offset -> Api.albumItems(shown.id, offset, 300) }, header = {
+        PhotoGrid(modifier, album = shown, load = { offset -> Api.albumItems(shown.id, offset, 300) }, header = {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { open = null }) { Text("← Albums") }
                 Text(shown.name, style = MaterialTheme.typography.titleLarge)
@@ -74,7 +99,24 @@ fun AlbumsScreen(modifier: Modifier) {
         return
     }
     Column(modifier.fillMaxSize()) {
-        Text("Albums", Modifier.padding(16.dp), style = MaterialTheme.typography.headlineSmall)
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Albums", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+            TextButton(onClick = { creating = true }) { Text("+ New album") }
+        }
+        if (people.isNotEmpty()) {
+            Text("People", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleSmall)
+            androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(people.size) { i ->
+                    val each = people[i]
+                    Column(Modifier.width(76.dp).clickable { person = each }, horizontalAlignment = Alignment.CenterHorizontally) {
+                        RemoteImage(each.face ?: "", Modifier.size(68.dp).clip(androidx.compose.foundation.shape.CircleShape))
+                        Text(each.label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        Text("${each.photos}", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
         error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
         LazyVerticalGrid(GridCells.Adaptive(150.dp), contentPadding = PaddingValues(12.dp),
                          horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -104,6 +146,8 @@ fun AlbumsScreen(modifier: Modifier) {
             }
         }
     }
+    if (creating) NameDialog("", title = "New album", onDone = { creating = false; if (it != null) reload++ },
+                             save = { name -> Api.createAlbum(name) })
     asking?.let { album -> UnlockDialog(album, onOpened = { asking = null; open = it; reload++ }, onDismiss = { asking = null }) }
 }
 
@@ -130,4 +174,24 @@ private fun UnlockDialog(album: Album, onOpened: (Album) -> Unit, onDismiss: () 
             }
         }) { Text("Unlock") }
     }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+}
+
+/** Asks for a name, saves it, and says if that failed. */
+@Composable
+private fun NameDialog(initial: String, title: String = "Name", onDone: (String?) -> Unit, save: suspend (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf(initial) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(onDismissRequest = { onDone(null) }, title = { Text(title) }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(name, { name = it }, singleLine = true)
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }, confirmButton = {
+        TextButton(enabled = name.isNotBlank(), onClick = {
+            scope.launch {
+                runCatching { save(name.trim()) }.onSuccess { onDone(name.trim()) }.onFailure { error = it.message }
+            }
+        }) { Text("Save") }
+    }, dismissButton = { TextButton(onClick = { onDone(null) }) { Text("Cancel") } })
 }

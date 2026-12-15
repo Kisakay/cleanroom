@@ -60,7 +60,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     Albums("Albums", Icons.Filled.Star),
     Map("Map", Icons.Filled.Place),
     Backup("Backup", Icons.Filled.Refresh),
-    Settings("Settings", Icons.Filled.Settings),
+    More("More", Icons.Filled.Settings),
 }
 
 @Composable
@@ -72,6 +72,8 @@ private fun Root() {
         return
     }
     var tab by rememberSaveable { mutableStateOf(Tab.Photos) }
+    // Which photos to blur: asked once the app is paired.
+    androidx.compose.runtime.LaunchedEffect(paired) { Blur.reload() }
     Scaffold(bottomBar = {
         NavigationBar {
             Tab.entries.forEach { entry ->
@@ -86,7 +88,7 @@ private fun Root() {
             Tab.Albums -> AlbumsScreen(modifier)
             Tab.Map -> MapScreen(modifier)
             Tab.Backup -> BackupScreen(modifier)
-            Tab.Settings -> SettingsScreen(modifier, paired, onSignedOut = { Account.set(null); account = null })
+            Tab.More -> SettingsScreen(modifier, paired, onSignedOut = { Account.set(null); account = null })
         }
     }
 }

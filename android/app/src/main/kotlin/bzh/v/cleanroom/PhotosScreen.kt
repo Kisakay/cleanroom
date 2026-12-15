@@ -1,5 +1,7 @@
 package bzh.v.cleanroom
 
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -55,7 +57,8 @@ fun RemoteImage(path: String, modifier: Modifier = Modifier, crop: Boolean = tru
 
 /** A grid of photos, loaded page by page, that opens the viewer. */
 @Composable
-fun PhotoGrid(modifier: Modifier, load: suspend (offset: Int) -> MediaPage, header: (@Composable () -> Unit)? = null) {
+fun PhotoGrid(modifier: Modifier, load: suspend (offset: Int) -> MediaPage, header: (@Composable () -> Unit)? = null,
+              album: Album? = null) {
     val items = remember { mutableStateListOf<MediaItem>() }
     var total by remember { mutableIntStateOf(-1) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -90,14 +93,68 @@ fun PhotoGrid(modifier: Modifier, load: suspend (offset: Int) -> MediaPage, head
         LazyVerticalGrid(GridCells.Adaptive(104.dp), state = grid, contentPadding = PaddingValues(2.dp),
                          horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             itemsIndexed(items, key = { _, item -> item.path }) { index, item ->
-                RemoteImage(item.thumbnail, Modifier.aspectRatio(1f).clickable { open = index })
+                // A sensitive photo shows blurred; the first tap reveals it, the next opens it.
+                RemoteImage(Blur.thumbnail(item), Modifier.aspectRatio(1f).clickable {
+                    if (Blur.hidden(item)) Blur.reveal(item) else open = index
+                })
             }
         }
     }
-    open?.let { start -> Viewer(items, start, onClose = { open = null }) }
+    open?.let { start ->
+        Viewer(items, start, onClose = { open = null }, album = album, onRemoved = { removed ->
+            items.removeAll { it.path == removed.path }
+            if (total > 0) total--
+        })
+    }
+}
+
+/** A list already fetched, as pages for [PhotoGrid]. */
+fun fixed(list: List<MediaItem>): suspend (Int) -> MediaPage = { offset ->
+    if (offset == 0) MediaPage(list, list.size) else MediaPage(emptyList(), list.size)
 }
 
 @Composable
 fun PhotosScreen(modifier: Modifier) {
-    PhotoGrid(modifier, load = { offset -> Api.media(offset, 300) })
+    var text by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    var label by remember { mutableStateOf<Label?>(null) }
+    val labels by produceState(emptyList<Label>()) { value = runCatching { Api.labels() }.getOrDefault(emptyList()) }
+    Column(modifier.fillMaxSize()) {
+        androidx.compose.material3.OutlinedTextField(
+            text, { text = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            placeholder = { Text("Search: beach at sunset, a red car…") }, singleLine = true,
+            leadingIcon = { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Search, null) },
+            trailingIcon = {
+                if (text.isNotEmpty()) androidx.compose.material3.IconButton(onClick = { text = ""; query = "" }) {
+                    androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Close, "Clear")
+                }
+            },
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { query = text.trim(); label = null }),
+        )
+        if (labels.isNotEmpty()) {
+            androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = 8.dp),
+                                                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(labels.size) { i ->
+                    val each = labels[i]
+                    androidx.compose.material3.FilterChip(selected = label == each, onClick = {
+                        label = if (label == each) null else each
+                        query = ""; text = ""
+                    }, label = { Text("${each.name} ${each.count}") })
+                }
+            }
+        }
+        val chosen = label
+        androidx.compose.runtime.key(query, chosen?.id) {
+            when {
+                query.isNotEmpty() -> PhotoGrid(Modifier.weight(1f), load = { offset ->
+                    if (offset == 0) Api.search(query).let { MediaPage(it, it.size) } else MediaPage(emptyList(), 0)
+                })
+                chosen != null -> PhotoGrid(Modifier.weight(1f), load = { offset ->
+                    if (offset == 0) Api.labelPhotos(chosen).let { MediaPage(it, it.size) } else MediaPage(emptyList(), 0)
+                })
+                else -> PhotoGrid(Modifier.weight(1f), load = { offset -> Api.media(offset, 300) })
+            }
+        }
+    }
 }
