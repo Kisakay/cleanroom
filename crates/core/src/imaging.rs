@@ -421,6 +421,23 @@ pub fn gray_preview(path: &Path, draft: u32, max: u32) -> Result<(GrayImage, Opt
     Ok((orient_gray(gray, orientation), orientation))
 }
 
+/// Long side, in pixels, a picture is reduced to before being blown up again by [`obscure`].
+pub const OBSCURE_PIXELS: u32 = 14;
+
+/// A picture made unrecognisable (sensitive photos): reduced to [`OBSCURE_PIXELS`] on its long side, then enlarged
+/// back to its size with smooth interpolation.
+pub fn obscure<I>(picture: &I) -> image::ImageBuffer<I::Pixel, Vec<<I::Pixel as image::Pixel>::Subpixel>>
+where
+    I: image::GenericImageView,
+    I::Pixel: 'static,
+{
+    let (w, h) = picture.dimensions();
+    let scale = OBSCURE_PIXELS as f32 / w.max(h).max(1) as f32;
+    let tiny = image::imageops::resize(picture, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1),
+                                       image::imageops::FilterType::Triangle);
+    image::imageops::resize(&tiny, w.max(1), h.max(1), image::imageops::FilterType::Triangle)
+}
+
 /// Encodes an image as JPEG at a libjpeg-style `quality` (0 to 100).
 ///
 /// On Linux this is jpegli, Google's JPEG encoder from libjxl: measured on real photos with SSIMULACRA2, it gives
@@ -461,6 +478,18 @@ pub fn save_jpeg(image: &RgbImage, target: &Path, quality: u8) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn obscured_pictures_keep_their_size_and_lose_their_detail() {
+        // A fine checkerboard: every detail is two pixels wide.
+        let picture = RgbImage::from_fn(400, 300, |x, y| if (x / 2 + y / 2) % 2 == 0 { image::Rgb([255; 3]) } else { image::Rgb([0; 3]) });
+        let obscured = obscure(&picture);
+        assert_eq!(obscured.dimensions(), picture.dimensions());
+        // Neighbouring pixels end up nearly the same grey: nothing of the pattern is left.
+        let spread = obscured.pixels().map(|p| p[0]).fold((255u8, 0u8), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        assert!(spread.1 - spread.0 < 40, "{spread:?}");
+        assert_eq!(obscure(&RgbImage::new(1, 1)).dimensions(), (1, 1));
+    }
 
     #[test]
     fn encoded_jpegs_decode_to_the_same_picture() {

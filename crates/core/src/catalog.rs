@@ -962,6 +962,29 @@ pub fn file_uri(path: &Path) -> String {
 }
 
 /// Writes .cleanroom/map.html (Leaflet + OpenStreetMap) and returns its path.
+/// Library paths of the photos the sensitive picture detector rated sensitive, when the Sensitive rule blurs them
+/// (tables of the server's store, in the same catalogue). Empty when there is no such data.
+pub fn sensitive_paths(library: &Path, threshold: f32) -> HashSet<String> {
+    let file = library.join(".cleanroom").join("catalogue.sqlite");
+    let Ok(db) = Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return HashSet::new();
+    };
+    let blurs: bool = db
+        .query_row("SELECT blur FROM labels WHERE kind = 'sensitive' ORDER BY id LIMIT 1", [], |r| r.get::<_, i64>(0))
+        .map(|b| b != 0)
+        .unwrap_or(false);
+    if !blurs {
+        return HashSet::new();
+    }
+    let Ok(mut statement) = db.prepare("SELECT DISTINCT path FROM sensitivity WHERE score >= ?1") else {
+        return HashSet::new();
+    };
+    statement
+        .query_map(params![threshold], |r| r.get::<_, String>(0))
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
+}
+
 pub fn write_map(library: &Path, rows: &[MediaItem], thumbnail: Option<&dyn Fn(&Path) -> Option<PathBuf>>)
                  -> Result<PathBuf> {
     let mut points = Vec::new();
@@ -1395,6 +1418,23 @@ pub fn statistics_json(stats: &Statistics) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn sensitive_paths_follow_the_detector_and_the_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path();
+        std::fs::create_dir_all(library.join(".cleanroom")).unwrap();
+        assert!(sensitive_paths(library, 0.8).is_empty(), "no catalogue");
+        let db = Connection::open(library.join(".cleanroom/catalogue.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE labels (id INTEGER PRIMARY KEY, name TEXT, kind TEXT, blur INTEGER);
+                          CREATE TABLE sensitivity (path TEXT, model TEXT, score REAL, created TEXT);
+                          INSERT INTO labels (name, kind, blur) VALUES ('Sensitive', 'sensitive', 1);
+                          INSERT INTO sensitivity VALUES ('dedup/a.jpg', 'm', 0.95, ''), ('dedup/b.jpg', 'm', 0.2, '');").unwrap();
+        assert_eq!(sensitive_paths(library, 0.8), HashSet::from(["dedup/a.jpg".to_string()]));
+        db.execute("UPDATE labels SET blur = 0", []).unwrap();
+        assert!(sensitive_paths(library, 0.8).is_empty(), "the rule no longer blurs");
+    }
+
     use super::*;
 
     #[test]

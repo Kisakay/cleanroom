@@ -32,14 +32,10 @@ pub(crate) fn wants_blur(value: Option<&str>) -> bool {
     value.is_some_and(|v| !matches!(v, "" | "0" | "false"))
 }
 
-/// A picture made unrecognisable: shrunk to 24 px on its long side, then enlarged back with smooth interpolation.
+/// A picture made unrecognisable (see `imaging::obscure`).
 fn blur_jpeg(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
     let picture = image::load_from_memory(bytes)?.to_rgb8();
-    let (w, h) = picture.dimensions();
-    let scale = 24.0 / w.max(h).max(1) as f32;
-    let tiny = image::imageops::resize(&picture, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1),
-                                       image::imageops::FilterType::Triangle);
-    let blurred = image::imageops::resize(&tiny, w, h, image::imageops::FilterType::Triangle);
+    let blurred = cleanroom_core::imaging::obscure(&picture);
     cleanroom_core::imaging::encode_jpeg(&blurred, 80)
 }
 
