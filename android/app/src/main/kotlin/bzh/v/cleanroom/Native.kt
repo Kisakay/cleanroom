@@ -22,6 +22,7 @@ object Native {
     @JvmStatic external fun signOut(): String
     @JvmStatic external fun call(method: String, path: String, body: String): String
     @JvmStatic external fun bytes(path: String): ByteArray?
+    @JvmStatic external fun relayUrl(path: String): String
     @JvmStatic external fun sha256(fd: Int): String
     @JvmStatic external fun uploadState(sha: String): String
     @JvmStatic external fun upload(fd: Int, sha: String, name: String, modified: Long): String
@@ -48,6 +49,17 @@ object Api {
     suspend fun media(offset: Int, limit: Int): MediaPage =
         MediaPage.from(get("/api/v1/media?offset=$offset&limit=$limit") as JSONObject)
 
+    suspend fun favorites(offset: Int, limit: Int): MediaPage =
+        MediaPage.from(get("/api/v1/media?favorite=true&offset=$offset&limit=$limit") as JSONObject)
+
+    suspend fun setFavorite(path: String, favorite: Boolean) {
+        post("/api/v1/media/update", JSONObject().put("path", path).put("favorite", favorite))
+    }
+
+    /** A local URL Android's media player can read the original from (see the relay in crates/mobile). */
+    suspend fun playable(item: MediaItem): String =
+        withContext(Dispatchers.IO) { unwrap(Native.relayUrl(item.original)) as String }
+
     suspend fun albums(): List<Album> {
         val list = get("/api/v1/albums") as JSONArray
         return (0 until list.length()).map { Album.from(list.getJSONObject(it)) }
@@ -66,10 +78,12 @@ object Api {
     ) as JSONObject)
 }
 
-data class MediaItem(val path: String, val kind: String?, val date: String?, val lat: Double?, val lon: Double?) {
+data class MediaItem(val path: String, val kind: String?, val date: String?, val lat: Double?, val lon: Double?,
+                     val favorite: Boolean = false) {
     val isVideo get() = kind == "video"
     val thumbnail get() = "/api/v1/thumbnail?path=${encode(path)}"
     val preview get() = "/api/v1/media/preview?path=${encode(path)}"
+    val original get() = "/api/v1/media/original?path=${encode(path)}"
     val name get() = path.substringAfterLast('/')
 
     companion object {
@@ -79,6 +93,7 @@ data class MediaItem(val path: String, val kind: String?, val date: String?, val
             json.optString("date").ifEmpty { null },
             if (json.isNull("lat")) null else json.optDouble("lat"),
             if (json.isNull("lon")) null else json.optDouble("lon"),
+            json.optBoolean("favorite"),
         )
     }
 }

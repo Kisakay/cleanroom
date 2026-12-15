@@ -40,10 +40,27 @@ fun AlbumsScreen(modifier: Modifier) {
     var albums by remember { mutableStateOf<List<Album>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var open by remember { mutableStateOf<Album?>(null) }
+    var favourites by remember { mutableStateOf<MediaPage?>(null) }
+    var showFavourites by remember { mutableStateOf(false) }
     var asking by remember { mutableStateOf<Album?>(null) }
     var reload by remember { mutableStateOf(0) }
     LaunchedEffect(reload) {
-        try { albums = Api.albums() } catch (e: Exception) { error = e.message }
+        try {
+            albums = Api.albums()
+            favourites = Api.favorites(0, 1)
+        } catch (e: Exception) {
+            error = e.message
+        }
+    }
+    if (showFavourites) {
+        BackHandler { showFavourites = false; reload++ }
+        PhotoGrid(modifier, load = { offset -> Api.favorites(offset, 300) }, header = {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showFavourites = false; reload++ }) { Text("← Albums") }
+                Text("Favourites", style = MaterialTheme.typography.titleLarge)
+            }
+        })
+        return
     }
     val shown = open
     if (shown != null) {
@@ -61,6 +78,19 @@ fun AlbumsScreen(modifier: Modifier) {
         error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
         LazyVerticalGrid(GridCells.Adaptive(150.dp), contentPadding = PaddingValues(12.dp),
                          horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            favourites?.let { page ->
+                item(key = "favourites") {
+                    Column(Modifier.clickable { showFavourites = true }) {
+                        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))) {
+                            RemoteImage(page.items.firstOrNull()?.thumbnail ?: "", Modifier.fillMaxSize())
+                            Text("♥", Modifier.align(Alignment.TopEnd).padding(8.dp), color = androidx.compose.ui.graphics.Color.White,
+                                 style = MaterialTheme.typography.headlineSmall)
+                        }
+                        Text("Favourites", style = MaterialTheme.typography.titleSmall)
+                        Text("${page.total} items", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
             items(albums.orEmpty(), key = { it.id }) { album ->
                 Column(Modifier.clickable { if (album.locked) asking = album else open = album }) {
                     Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))) {

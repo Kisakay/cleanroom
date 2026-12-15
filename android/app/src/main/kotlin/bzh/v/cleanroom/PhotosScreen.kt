@@ -97,34 +97,6 @@ fun PhotoGrid(modifier: Modifier, load: suspend (offset: Int) -> MediaPage, head
     open?.let { start -> Viewer(items, start, onClose = { open = null }) }
 }
 
-/** Full screen, swipe between photos. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun Viewer(items: List<MediaItem>, start: Int, onClose: () -> Unit) {
-    val pager = rememberPagerState(initialPage = start) { items.size }
-    Dialog(onDismissRequest = onClose,
-           properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(pager, Modifier.fillMaxSize(), key = { items[it].path }) { page ->
-            val item = items[page]
-            Box(Modifier.fillMaxSize().clickable(onClick = onClose)) {
-                // The thumbnail at once, the 1600 px preview over it when it arrives.
-                RemoteImage(item.thumbnail, Modifier.fillMaxSize(), crop = false, placeholder = false)
-                RemoteImage(item.preview, Modifier.fillMaxSize(), crop = false, placeholder = false)
-            }
-        }
-        val item = items[pager.currentPage]
-        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0x99000000)).safeDrawingPadding()
-                   .padding(16.dp)) {
-            Text(item.name, color = Color.White, style = MaterialTheme.typography.titleSmall)
-            Text(listOfNotNull(item.date?.take(10), if (item.isVideo) "video" else null,
-                               "${pager.currentPage + 1} / ${items.size}").joinToString(" · "),
-                 color = Color(0xCCFFFFFF), style = MaterialTheme.typography.bodySmall)
-        }
-    }
-    }
-}
-
 @Composable
 fun PhotosScreen(modifier: Modifier) {
     PhotoGrid(modifier, load = { offset -> Api.media(offset, 300) })
