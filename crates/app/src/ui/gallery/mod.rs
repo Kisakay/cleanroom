@@ -1125,8 +1125,8 @@ impl Gallery {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             let search_id = egui::Id::new("gallery-search");
-            let response = ui.add(egui::TextEdit::singleline(&mut self.search).id(search_id).desired_width(250.0)
-                .margin(egui::vec2(8.0, 6.0)));
+            let response = ui.add(egui::TextEdit::singleline(&mut self.search).id(search_id).desired_width(230.0)
+                .hint_text("🔍  File name or camera").margin(egui::vec2(10.0, 8.0)));
             if response.changed() {
                 self.search_edited = Some(Instant::now());
             }
@@ -1141,8 +1141,6 @@ impl Gallery {
                     state.store(ui.ctx(), search_id);
                 }
             }
-            ui.label(RichText::new("🔍 file name or camera").size(11.0).color(t.muted));
-            ui.add_space(8.0);
             egui::ComboBox::from_id_salt("gallery-kind").width(140.0).selected_text(KINDS[self.kind].0)
                 .show_ui(ui, |ui| {
                     for (index, (label, _)) in KINDS.iter().enumerate() {
@@ -1172,6 +1170,11 @@ impl Gallery {
                     changed |= ui.selectable_value(&mut self.min_rating, value, label).changed();
                 }
             });
+        });
+        // A slim second row: thumbnail size on the left, the count on the right.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 18.0;
+            ui.spacing_mut().slider_width = 140.0;
             let mut width = self.thumb_width;
             let slider = ui.add(egui::Slider::new(&mut width, THUMB_MIN..=THUMB_MAX).show_value(false).text("Thumbnails"))
                 .on_hover_text("Thumbnail size (also Ctrl + mouse wheel)");

@@ -8,7 +8,7 @@ use egui_kittest::Harness;
 
 const PAGES: [&str; 7] = ["🖼  Gallery", "➕  Import", "🗐  Deduplicate", "💾  Storage", "⚙  Tools", "🌐  Servers", "☁  Remote"];
 
-fn save(harness: &mut Harness<'_, impl Sized>, name: &str) {
+fn snapshot(harness: &mut Harness<'_, impl Sized>, name: &str) {
     let Some(dir) = std::env::var_os("CLEANROOM_LOOK_DIR") else { return };
     std::fs::create_dir_all(&dir).unwrap();
     let image = harness.render().expect("a GPU to render with");
@@ -53,6 +53,38 @@ fn render_the_main_pages() {
         for _ in 0..4 {
             harness.step();
         }
-        save(&mut harness, name);
+        snapshot(&mut harness, name);
     }
+}
+
+#[test]
+#[ignore = "needs a GPU; run by hand to look at the style"]
+fn render_the_gallery() {
+    use cleanroom_testkit::*;
+    let env = Env::new();
+    std::env::set_var("HOME", env.path());
+    std::env::set_var("CLEANROOM_CONFIG_DIR", env.path().join("config"));
+    for seed in 0..18u64 {
+        let date = format!("2024:{:02}:{:02} 10:00:00", 1 + seed % 12, 1 + seed);
+        save_jpeg(&scene(seed), &env.source.join(format!("p{seed}.jpg")), 90, Some(&exif(&date)));
+    }
+    run(&env.library, &env.source);
+    let mut shared = Shared::new(Config::load());
+    shared.library = Some(env.library.clone());
+    let mut first = true;
+    let mut harness = Harness::builder().with_size([1280.0, 820.0]).build_ui_state(
+        move |ui, (page, shared): &mut (cleanroom::ui::gallery::Gallery, Shared)| {
+            if std::mem::take(&mut first) {
+                page.set_library(&ui.ctx().clone(), shared);
+            }
+            page.tick(&ui.ctx().clone(), shared);
+            frame(ui, 0, page, shared);
+        },
+        (cleanroom::ui::gallery::Gallery::new(), shared),
+    );
+    for _ in 0..40 {
+        harness.step();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    snapshot(&mut harness, "gallery");
 }
