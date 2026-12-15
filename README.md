@@ -396,8 +396,13 @@ adb install android/app/build/outputs/apk/debug/app-debug.apk
 
 `android/emulator.nix` adds an x86_64 emulator; build for it with `CLEANROOM_ANDROID_ABIS="arm64-v8a x86_64"`.
 
-The phone reaches the server over the network, so the server needs TLS (`--tls-self-signed`) and an address the
-phone can reach (the local network or a VPN).
+The phone reaches the server over the network, so the server needs TLS and an address the phone can reach (the
+local network or a VPN). `--tls-bind` adds an HTTPS listener while `--bind` keeps plain HTTP for this computer's
+browser; a VPN address that is not up yet is tried again every 15 seconds:
+
+```sh
+cleanroomd --library ~/Photos --bind 127.0.0.1:18750 --tls-self-signed --tls-name 10.8.0.10 --tls-bind 10.8.0.10:18751
+```
 
 ## Roadmap
 

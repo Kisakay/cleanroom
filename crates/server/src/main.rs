@@ -42,6 +42,10 @@ struct Args {
     /// Host name or address the self-signed certificate is valid for (repeat for several; default: localhost).
     #[arg(long = "tls-name")]
     tls_names: Vec<String>,
+    /// Also serve HTTPS on this address (a VPN's, say), while --bind stays plain HTTP on this computer. Needs
+    /// --tls-self-signed or --tls-cert/--tls-key; the address may come up after the server starts.
+    #[arg(long)]
+    tls_bind: Option<SocketAddr>,
     /// Folder of the built web dashboard (crates/web/dist), served at /.
     #[arg(long)]
     web: Option<PathBuf>,
@@ -74,6 +78,16 @@ fn certificate(args: &Args) -> Option<Certificate> {
     }
 }
 
+/// TLS for --bind, and the extra HTTPS listener: with --tls-bind the certificate goes to the latter only.
+fn listeners(certificate: Option<cleanroom_server::tls::Tls>, args: &Args)
+             -> anyhow::Result<(Option<cleanroom_server::tls::Tls>, Option<(SocketAddr, cleanroom_server::tls::Tls)>)> {
+    match (args.tls_bind, certificate) {
+        (Some(address), Some(tls)) => Ok((None, Some((address, tls)))),
+        (Some(_), None) => anyhow::bail!("--tls-bind needs a certificate: --tls-self-signed, or --tls-cert and --tls-key"),
+        (None, tls) => Ok((tls, None)),
+    }
+}
+
 async fn run(args: Args) -> anyhow::Result<()> {
     let stop = Arc::new(tokio::sync::Notify::new());
     let stopping = Arc::new(AtomicBool::new(false));
@@ -87,18 +101,20 @@ async fn run(args: Args) -> anyhow::Result<()> {
     }
     let Some(root) = args.vault.clone() else {
         let library = args.library.clone().expect("clap requires --library without --vault");
-        let tls = certificate(&args).map(|c| cleanroom_server::tls::load(&c, &library)).transpose()?;
+        let certificate = certificate(&args).map(|c| cleanroom_server::tls::load(&c, &library)).transpose()?;
         let mut state = cleanroom_server::open(&library, args.database.as_deref()).await?;
         state.web_root = args.web.clone();
-        announce(&tls, &state);
-        return cleanroom_server::serve(state, args.bind, tls, async move { stop.notified().await }).await;
+        announce(&certificate, &state);
+        let (tls, extra) = listeners(certificate, &args)?;
+        return cleanroom_server::serve_also(state, args.bind, tls, extra, async move { stop.notified().await }).await;
     };
 
     // The TLS certificate of a vault lives next to it, so it can be served while sealed.
-    let tls = certificate(&args).map(|c| cleanroom_server::tls::load(&c, &root)).transpose()?;
-    if let Some(tls) = &tls {
+    let certificate = certificate(&args).map(|c| cleanroom_server::tls::load(&c, &root)).transpose()?;
+    if let Some(tls) = &certificate {
         println!("Certificate SHA-256: {}", tls.fingerprint);
     }
+    let (tls, extra) = listeners(certificate, &args)?;
     loop {
         // Sealed: only the unlock page, until the vault is mounted or the server stops.
         let sealed = Sealed::new(&root)?;
@@ -106,7 +122,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
                  if tls.is_some() { "https" } else { "http" }, args.bind);
         let app = cleanroom_server::vault::sealed_router(sealed.clone(), args.web.clone());
         let (waiting, ending) = (sealed.clone(), stop.clone());
-        cleanroom_server::serve_router(app, "a locked vault", args.bind, tls.clone(), async move {
+        cleanroom_server::serve_router_also(app, "a locked vault", args.bind, tls.clone(), extra.clone(), async move {
             tokio::select! {
                 _ = waiting.unlocked.notified() => {}
                 _ = ending.notified() => {}
@@ -125,9 +141,9 @@ async fn run(args: Args) -> anyhow::Result<()> {
         let lock = Arc::new(tokio::sync::Notify::new());
         state.vault_lock = Some(lock.clone());
         let store = state.store.clone();
-        announce(&tls, &state);
+        announce(&None, &state);
         let ending = stop.clone();
-        cleanroom_server::serve(state, args.bind, tls.clone(), async move {
+        cleanroom_server::serve_also(state, args.bind, tls.clone(), extra.clone(), async move {
             tokio::select! {
                 _ = lock.notified() => {}
                 _ = ending.notified() => {}

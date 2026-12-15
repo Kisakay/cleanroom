@@ -76,6 +76,54 @@ async fn https_with_post_quantum_key_exchange_on_all_interfaces() {
     server.await.unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn plain_http_here_and_https_on_a_second_address_that_comes_up_late() {
+    let env = Env::new();
+    let state = cleanroom_server::open_with_models(&env.library, None, env.library.join(".cleanroom").join("test-models")).await.unwrap();
+    let certificate = tls::load(&self_signed(), &env.library).unwrap();
+    let (plain, secure) = (free_port(), free_port());
+    // The second address is taken when the server starts, as a VPN address that is not up yet would be missing.
+    let squatter = std::net::TcpListener::bind(("0.0.0.0", secure)).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(cleanroom_server::serve_also(
+        state, format!("127.0.0.1:{plain}").parse().unwrap(), None,
+        Some((format!("0.0.0.0:{secure}").parse().unwrap(), certificate)), async { let _ = stopped.await; }));
+
+    // The local listener works at once.
+    let mut tcp = None;
+    for _ in 0..100 {
+        if let Ok(stream) = tokio::net::TcpStream::connect(("127.0.0.1", plain)).await {
+            tcp = Some(stream);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let mut tcp = tcp.unwrap();
+    tcp.write_all(b"GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+    let mut response = String::new();
+    tcp.read_to_string(&mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+    // Once the address is free, the HTTPS listener comes up by itself (it tries every 15 seconds).
+    drop(squatter);
+    let mut secured = None;
+    for _ in 0..40 {
+        if let Ok(stream) = connect(&client(&env, &[&rustls::version::TLS13]), secure).await {
+            secured = Some(stream);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    let mut stream = secured.expect("HTTPS came up");
+    stream.write_all(b"GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
 #[test]
 fn self_signed_certificate_is_kept_and_its_key_is_private() {
     let env = Env::new();

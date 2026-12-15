@@ -221,6 +221,60 @@ pub async fn serve(state: AppState, bind: SocketAddr, tls: Option<tls::Tls>,
     serve_router(router(Arc::new(state)), &library, bind, tls, shutdown).await
 }
 
+/// Like [`serve`], also serving HTTPS on a second address (for example a VPN's, while `bind` stays a loopback
+/// address for this computer's browser).
+pub async fn serve_also(state: AppState, bind: SocketAddr, tls: Option<tls::Tls>, extra: Option<(SocketAddr, tls::Tls)>,
+                        shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
+    let library = state.library.display().to_string();
+    serve_router_also(router(Arc::new(state)), &library, bind, tls, extra, shutdown).await
+}
+
+/// Like [`serve_router`], also serving HTTPS on `extra`. That address may not exist yet (a VPN not up when the
+/// server starts) or may go away: the second listener waits for it and comes back, without stopping the first.
+pub async fn serve_router_also(app: Router, library: &str, bind: SocketAddr, tls: Option<tls::Tls>,
+                               extra: Option<(SocketAddr, tls::Tls)>,
+                               shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
+    let (stop, _) = tokio::sync::watch::channel(false);
+    if let Some((address, extra_tls)) = extra {
+        let (app, library, mut stopped) = (app.clone(), library.to_string(), stop.subscribe());
+        tokio::spawn(async move {
+            let mut warned = false;
+            loop {
+                match std::net::TcpListener::bind(address) {
+                    Ok(probe) => {
+                        drop(probe);
+                        warned = false;
+                        let mut watch = stopped.clone();
+                        let until = async move {
+                            let _ = watch.changed().await;
+                        };
+                        if let Err(error) = serve_router(app.clone(), &library, address, Some(extra_tls.clone()), until).await {
+                            log::warn!("HTTPS on {address} stopped: {error:#}");
+                        }
+                    }
+                    Err(error) if !warned => {
+                        log::warn!("Cannot listen on {address} yet ({error}); trying again every 15 seconds");
+                        warned = true;
+                    }
+                    Err(_) => {}
+                }
+                if *stopped.borrow() {
+                    return;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(15)) => {}
+                    _ = stopped.changed() => return,
+                }
+            }
+        });
+    }
+    serve_router(app, library, bind, tls, async move {
+        shutdown.await;
+        let _ = stop.send(true);
+    })
+    .await
+}
+
 /// Serves any router (the library's, or a sealed vault's) until `shutdown` completes.
 pub async fn serve_router(app: Router, library: &str, bind: SocketAddr, tls: Option<tls::Tls>,
                           shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
