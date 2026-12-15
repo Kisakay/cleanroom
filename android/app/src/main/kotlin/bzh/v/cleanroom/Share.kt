@@ -95,12 +95,16 @@ class ShareWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 Log.w("Cleanroom", "Sending ${file.name} failed", e)
             }
         }
-        // What failed stays in the cache and is tried again (the server may be out of reach).
-        return if (failed > 0) Result.retry() else Result.success()
+        if (failed == 0) return Result.success()
+        // What failed stays and is tried again (the server may be out of reach), for about two days at most.
+        if (runAttemptCount < MAX_ATTEMPTS) return Result.retry()
+        files.forEach { it.delete() }
+        return Result.failure()
     }
 
     companion object {
         private const val FILES = "files"
+        private const val MAX_ATTEMPTS = 20
 
         fun enqueue(context: Context, files: List<String>) {
             val request = OneTimeWorkRequestBuilder<ShareWorker>()
