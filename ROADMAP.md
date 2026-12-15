@@ -303,8 +303,9 @@ Catalogue changes: `faces(id, sha, box, landmarks, quality, embedding BLOB, pers
 Done on `next`: a native app (Kotlin, Jetpack Compose; Rust through plain JNI for TLS, device keys and uploads).
 Pairing with the certificate fingerprint checked by eye, timeline, albums (with their passwords), viewer, map,
 backup of the phone's photos and videos (by SHA-256, only what the server lacks, by itself on Wi-Fi) and freeing
-space once the server confirms. Tried end to end on an emulator. Remaining: a release key and a way to install
-updates, sharing photos from other apps into Cleanroom, video playback, and search.
+space once the server confirms, video playback, search, people and favourites, sharing photos and videos from other
+apps into the library, and updates published by the server (checked by SHA-256, installed by Android's package
+installer). Tried end to end on an emulator and a phone over WireGuard. Remaining: a release key of its own.
 
 ## Map
 

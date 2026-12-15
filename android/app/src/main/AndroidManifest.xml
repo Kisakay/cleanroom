@@ -29,6 +29,22 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- "Share → Cleanroom" from other apps: photos and videos go to the library (Share.kt). -->
+        <activity
+            android:name=".ShareActivity"
+            android:exported="true"
+            android:label="Cleanroom"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
         <receiver android:name=".UpdateReceiver" android:exported="false" />
     </application>
 </manifest>
