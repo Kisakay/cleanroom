@@ -1,0 +1,103 @@
+package bzh.v.cleanroom
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+@Composable
+fun AlbumsScreen(modifier: Modifier) {
+    var albums by remember { mutableStateOf<List<Album>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var open by remember { mutableStateOf<Album?>(null) }
+    var asking by remember { mutableStateOf<Album?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    LaunchedEffect(reload) {
+        try { albums = Api.albums() } catch (e: Exception) { error = e.message }
+    }
+    val shown = open
+    if (shown != null) {
+        BackHandler { open = null }
+        PhotoGrid(modifier, load = { offset -> Api.albumItems(shown.id, offset, 300) }, header = {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { open = null }) { Text("← Albums") }
+                Text(shown.name, style = MaterialTheme.typography.titleLarge)
+            }
+        })
+        return
+    }
+    Column(modifier.fillMaxSize()) {
+        Text("Albums", Modifier.padding(16.dp), style = MaterialTheme.typography.headlineSmall)
+        error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
+        LazyVerticalGrid(GridCells.Adaptive(150.dp), contentPadding = PaddingValues(12.dp),
+                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(albums.orEmpty(), key = { it.id }) { album ->
+                Column(Modifier.clickable { if (album.locked) asking = album else open = album }) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))) {
+                        album.cover?.let { RemoteImage("/api/v1/thumbnail?path=${encode(it)}", Modifier.fillMaxSize()) }
+                            ?: RemoteImage("", Modifier.fillMaxSize())
+                        if (album.locked) Text("🔒", Modifier.align(Alignment.Center), style = MaterialTheme.typography.headlineLarge)
+                    }
+                    Text(album.name, style = MaterialTheme.typography.titleSmall)
+                    Text("${album.count} items", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+    asking?.let { album -> UnlockDialog(album, onOpened = { asking = null; open = it; reload++ }, onDismiss = { asking = null }) }
+}
+
+@Composable
+private fun UnlockDialog(album: Album, onOpened: (Album) -> Unit, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var password by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("“${album.name}” is locked") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(password, { password = it }, label = { Text("Album password") }, singleLine = true,
+                              visualTransformation = PasswordVisualTransformation())
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }, confirmButton = {
+        TextButton(onClick = {
+            scope.launch {
+                try {
+                    Api.post("/api/v1/albums/${album.id}/unlock", JSONObject().put("password", password))
+                    onOpened(album)
+                } catch (e: Exception) {
+                    error = e.message
+                }
+            }
+        }) { Text("Unlock") }
+    }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+}

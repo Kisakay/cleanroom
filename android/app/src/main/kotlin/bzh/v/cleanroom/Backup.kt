@@ -1,0 +1,149 @@
+package bzh.v.cleanroom
+
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import java.util.concurrent.TimeUnit
+
+/** A photo or video of the phone. */
+data class LocalMedia(val uri: Uri, val name: String, val size: Long, val modified: Long, val video: Boolean) {
+    /** Changes whenever the file does, so a changed file is hashed again. */
+    val key get() = "$uri|$size|$modified"
+}
+
+object Phone {
+    /** Every photo and video MediaStore knows, newest first. */
+    fun media(context: Context): List<LocalMedia> {
+        val out = mutableListOf<LocalMedia>()
+        for ((collection, video) in listOf(
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL) to false,
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL) to true,
+        )) {
+            val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+                                  MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED)
+            context.contentResolver.query(collection, columns, null, null,
+                                          "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val uri = ContentUris.withAppendedId(collection, cursor.getLong(0))
+                    out += LocalMedia(uri, cursor.getString(1) ?: "media", cursor.getLong(2), cursor.getLong(3) * 1000, video)
+                }
+            }
+        }
+        return out.sortedByDescending { it.modified }
+    }
+
+    /** The file as stored, GPS position included (needs ACCESS_MEDIA_LOCATION). */
+    fun original(item: LocalMedia): Uri =
+        if (item.video) item.uri else runCatching { MediaStore.setRequireOriginal(item.uri) }.getOrDefault(item.uri)
+}
+
+/** What the phone knows of each file: its SHA-256 and where it stands on the server. */
+class BackupDb(context: Context) : SQLiteOpenHelper(context, "backup.db", null, 1) {
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE files (key TEXT PRIMARY KEY, uri TEXT NOT NULL, sha TEXT NOT NULL, state TEXT NOT NULL)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {}
+
+    fun get(key: String): Pair<String, String>? = readableDatabase.rawQuery(
+        "SELECT sha, state FROM files WHERE key = ?", arrayOf(key)
+    ).use { if (it.moveToFirst()) it.getString(0) to it.getString(1) else null }
+
+    fun put(item: LocalMedia, sha: String, state: String) {
+        writableDatabase.insertWithOnConflict("files", null, ContentValues().apply {
+            put("key", item.key); put("uri", item.uri.toString()); put("sha", sha); put("state", state)
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun counts(): Map<String, Int> = readableDatabase.rawQuery("SELECT state, COUNT(*) FROM files GROUP BY state", null)
+        .use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getInt(1)) } }
+
+    /** Files the server reported as stored: (uri, sha). */
+    fun stored(): List<Pair<Uri, String>> = readableDatabase.rawQuery(
+        "SELECT uri, sha FROM files WHERE state = 'stored'", null
+    ).use { c -> buildList { while (c.moveToNext()) add(Uri.parse(c.getString(0)) to c.getString(1)) } }
+
+    fun forget(uri: Uri) {
+        writableDatabase.delete("files", "uri = ?", arrayOf(uri.toString()))
+    }
+}
+
+/** Sends the phone's photos and videos the server does not have. */
+class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        if (Account.current == null) return Result.success()
+        val db = BackupDb(applicationContext)
+        val items = Phone.media(applicationContext)
+        var sent = 0
+        var failed = 0
+        for ((index, item) in items.withIndex()) {
+            if (isStopped) break
+            setProgress(workDataOf("done" to index, "total" to items.size, "sent" to sent))
+            try {
+                val known = db.get(item.key)
+                if (known?.second == "stored") continue
+                val sha = known?.first ?: hash(item) ?: continue
+                var state = unwrap(Native.uploadState(sha)) as String
+                if (state == "missing") {
+                    state = send(item, sha) ?: continue
+                    sent++
+                }
+                db.put(item, sha, state)
+            } catch (e: Exception) {
+                failed++
+                if (e is ServerError && e.message?.contains("cannot reach") == true) return Result.retry()
+            }
+        }
+        setProgress(workDataOf("done" to items.size, "total" to items.size, "sent" to sent))
+        return if (failed > 0) Result.retry() else Result.success(workDataOf("sent" to sent))
+    }
+
+    private fun hash(item: LocalMedia): String? =
+        applicationContext.contentResolver.openFileDescriptor(Phone.original(item), "r")?.use { fd ->
+            unwrap(Native.sha256(fd.fd)) as String
+        }
+
+    private fun send(item: LocalMedia, sha: String): String? =
+        applicationContext.contentResolver.openFileDescriptor(Phone.original(item), "r")?.use { fd ->
+            unwrap(Native.upload(fd.fd, sha, item.name, item.modified)) as String
+        }
+
+    companion object {
+        const val NOW = "backup-now"
+        const val AUTOMATIC = "backup-automatic"
+
+        fun now(context: Context) {
+            val request = OneTimeWorkRequestBuilder<BackupWorker>()
+                .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, request)
+        }
+
+        /** Every 6 hours on an unmetered network (Wi-Fi), or never. */
+        fun automatic(context: Context, on: Boolean) {
+            val manager = WorkManager.getInstance(context)
+            if (!on) {
+                manager.cancelUniqueWork(AUTOMATIC)
+                return
+            }
+            val request = PeriodicWorkRequestBuilder<BackupWorker>(6, TimeUnit.HOURS)
+                .setConstraints(Constraints(requiredNetworkType = NetworkType.UNMETERED, requiresBatteryNotLow = true))
+                .build()
+            manager.enqueueUniquePeriodicWork(AUTOMATIC, ExistingPeriodicWorkPolicy.KEEP, request)
+        }
+    }
+}
