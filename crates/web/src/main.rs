@@ -104,7 +104,16 @@ fn App() -> impl IntoView {
     }
     let me = RwSignal::new(None::<Me>);
     let checked = RwSignal::new(false);
+    // A library kept in a locked vault: only the unlock page, until the vault is mounted.
+    let sealed = RwSignal::new(None::<VaultStatus>);
     spawn_local(async move {
+        if let Ok(status) = get::<VaultStatus>("/api/v1/vault/status").await {
+            if status.locked {
+                sealed.set(Some(status));
+                checked.set(true);
+                return;
+            }
+        }
         if let Ok(user) = get::<Me>("/api/v1/auth/me").await {
             me.set(Some(user));
         }
@@ -112,9 +121,14 @@ fn App() -> impl IntoView {
     });
     view! {
         <Show when=move || checked.get() fallback=|| view! { <p class="muted" style="padding:2rem">"Loading…"</p> }>
-            <Show when=move || me.get().is_some() fallback=move || view! { <Login me=me /> }>
-                <Shell me=me />
-            </Show>
+            {move || match sealed.get() {
+                Some(status) => view! { <VaultUnlock status=status /> }.into_any(),
+                None => view! {
+                    <Show when=move || me.get().is_some() fallback=move || view! { <Login me=me /> }>
+                        <Shell me=me />
+                    </Show>
+                }.into_any(),
+            }}
         </Show>
     }
     .into_any()
@@ -1029,6 +1043,7 @@ fn Admin() -> impl IntoView {
         .unwrap_or_else(|| "—".into());
     view! {
         <h1>"Administration"</h1>
+        <VaultLock />
         {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
         <h2>"Accounts"</h2>
         <form class="card row" on:submit=create>
@@ -1708,6 +1723,115 @@ fn AlbumLock(id: i64, locked: bool, back: impl Fn() + Clone + Send + Sync + 'sta
             view! { <p class="error" role="alert">{text}</p> }.into_any()
         } else {
             view! { <p class="card" role="status">{text}</p> }.into_any()
+        })}
+    }
+}
+
+// --------------------------------------------------------------------------- encrypted vault
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+struct VaultStatus {
+    vault: bool,
+    locked: bool,
+    passphrase: bool,
+}
+
+/// The library is in a locked vault: give the 24 words (or the passphrase) to mount it.
+#[component]
+fn VaultUnlock(status: VaultStatus) -> impl IntoView {
+    let use_words = RwSignal::new(!status.passphrase);
+    let (secret, set_secret) = signal(String::new());
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        busy.set(true);
+        error.set(None);
+        let body = if use_words.get_untracked() {
+            serde_json::json!({"words": secret.get_untracked()})
+        } else {
+            serde_json::json!({"passphrase": secret.get_untracked()})
+        };
+        spawn_local(async move {
+            match post::<_, serde_json::Value>("/api/v1/vault/unlock", &body).await {
+                Ok(_) => {
+                    set_secret.set(String::new());
+                    let _ = web_sys::window().map(|w| w.location().reload());
+                }
+                Err(message) => {
+                    error.set(Some(message));
+                    busy.set(false);
+                }
+            }
+        });
+    };
+    view! {
+        <main>
+            <form class="card login" on:submit=submit>
+                <h1>"🔒 Locked library"</h1>
+                <p class="muted">"This library is encrypted. Its photos are only decrypted in memory, once unlocked."</p>
+                {move || if use_words.get() {
+                    view! {
+                        <label for="vault-secret">"The 24 words of the master key"</label>
+                        <textarea id="vault-secret" rows="4" required autocomplete="off" spellcheck="false"
+                                  prop:value=secret on:input=move |ev| set_secret.set(event_target_value(&ev))></textarea>
+                    }.into_any()
+                } else {
+                    view! {
+                        <label for="vault-secret">"Passphrase"</label>
+                        <input id="vault-secret" type="password" required autocomplete="current-password"
+                               prop:value=secret on:input=move |ev| set_secret.set(event_target_value(&ev)) />
+                    }.into_any()
+                }}
+                {move || error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+                <p>
+                    <button type="submit" disabled=move || busy.get()>
+                        {move || if busy.get() { "Unlocking…" } else { "Unlock" }}
+                    </button>
+                    {status.passphrase.then(|| view! {
+                        " "
+                        <button type="button" class="secondary" on:click=move |_| {
+                            use_words.update(|w| *w = !*w);
+                            set_secret.set(String::new());
+                        }>
+                            {move || if use_words.get() { "Use the passphrase" } else { "Use the 24 words" }}
+                        </button>
+                    })}
+                </p>
+            </form>
+        </main>
+    }
+}
+
+/// On the Administration page of a library kept in a vault: lock it now.
+#[component]
+fn VaultLock() -> impl IntoView {
+    let status = RwSignal::new(None::<VaultStatus>);
+    spawn_local(async move {
+        if let Ok(found) = get::<VaultStatus>("/api/v1/vault/status").await {
+            status.set(Some(found));
+        }
+    });
+    let lock = move |_| spawn_local(async move {
+        if post_empty("/api/v1/vault/lock").await.is_ok() {
+            // The server unmounts the library and comes back sealed: the reload then shows the unlock page.
+            for _ in 0..50 {
+                if get::<VaultStatus>("/api/v1/vault/status").await.is_ok_and(|s| s.locked) {
+                    break;
+                }
+            }
+            let _ = web_sys::window().map(|w| w.location().reload());
+        }
+    });
+    view! {
+        {move || status.get().filter(|s| s.vault).map(|_| view! {
+            <section class="card row">
+                <div>
+                    <h2>"Encrypted vault"</h2>
+                    <p class="muted">"The library is decrypted in memory only. Locking unmounts it: nobody can use it until the 24 words or the passphrase are given again."</p>
+                </div>
+                <button on:click=lock>"Lock now"</button>
+            </section>
         })}
     }
 }
