@@ -47,6 +47,7 @@ fun AlbumsScreen(modifier: Modifier) {
     var person by remember { mutableStateOf<PersonInfo?>(null) }
     var naming by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
+    var allPeople by remember { mutableStateOf(false) }
     var showFavourites by remember { mutableStateOf(false) }
     var asking by remember { mutableStateOf<Album?>(null) }
     var reload by remember { mutableStateOf(0) }
@@ -75,6 +76,11 @@ fun AlbumsScreen(modifier: Modifier) {
             naming = false
             if (name != null) person = chosenPerson.copy(name = name)
         }, save = { name -> Api.renamePerson(chosenPerson, name) })
+        return
+    }
+    if (allPeople) {
+        BackHandler { allPeople = false }
+        PeopleGrid(modifier, people, onBack = { allPeople = false }, onOpen = { person = it })
         return
     }
     if (showFavourites) {
@@ -107,7 +113,10 @@ fun AlbumsScreen(modifier: Modifier) {
             TextButton(onClick = { creating = true }) { Text("+ New album") }
         }
         if (people.isNotEmpty()) {
-            Text("People", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleSmall)
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("People", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = { allPeople = true }) { Text("See all ${people.size}") }
+            }
             androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                                      horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(people.size) { i ->
@@ -249,5 +258,32 @@ private fun AlbumActions(album: Album, onLocked: () -> Unit) {
                 }
             }) { Text(if (what == "share") "Create the link" else "Lock") }
         }, dismissButton = { TextButton(onClick = { asking = null }) { Text("Cancel") } })
+    }
+}
+
+/** Every person recognised, full screen, the most photographed first; a search box finds one by name. */
+@Composable
+private fun PeopleGrid(modifier: Modifier, people: List<PersonInfo>, onBack: () -> Unit, onOpen: (PersonInfo) -> Unit) {
+    var filter by remember { mutableStateOf("") }
+    val shown = people.filter { filter.isBlank() || it.label.contains(filter.trim(), ignoreCase = true) }
+        .sortedWith(compareBy<PersonInfo> { it.name == null }.thenByDescending { it.photos })
+    Column(modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("← Albums") }
+            Text("People", style = MaterialTheme.typography.titleLarge)
+        }
+        OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                          placeholder = { Text("Find someone by name") }, singleLine = true)
+        LazyVerticalGrid(GridCells.Adaptive(104.dp), contentPadding = PaddingValues(12.dp),
+                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            items(shown, key = { it.id }) { each ->
+                Column(Modifier.clickable { onOpen(each) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    RemoteImage(each.face ?: "", Modifier.fillMaxWidth().aspectRatio(1f)
+                        .clip(androidx.compose.foundation.shape.CircleShape))
+                    Text(each.label, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                    Text("${each.photos} photos", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
     }
 }
