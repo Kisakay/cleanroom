@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "crates/app", "crates/testkit", "crates/api", "crates/store", "crates/server", "crates/auth", "crates/client", "crates/ai", "crates/vault"]
+members = ["crates/core", "crates/cli", "crates/app", "crates/testkit", "crates/api", "crates/store", "crates/server", "crates/auth", "crates/client", "crates/ai", "crates/vault", "crates/mobile"]
 default-members = ["crates/app"]
 # The web dashboard targets WebAssembly and is built on its own (dev/build-web.sh).
 exclude = ["crates/web"]
@@ -78,7 +78,7 @@ rustls = "0.23"
 axum-server = { version = "0.7", features = ["tls-rustls"] }
 rcgen = "0.14"
 tokio-rustls = "0.26"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json", "http2"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json", "http2", "stream"] }
 webpki-roots = "1"
 tower-http = { version = "0.6", features = ["fs"] }
 keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust", "windows-native"] }

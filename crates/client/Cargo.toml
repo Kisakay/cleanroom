@@ -19,10 +19,13 @@ serde_json.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 webpki-roots.workspace = true
-keyring.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 data-encoding.workspace = true
+
+# No system keyring on Android: the app keeps its device key in its private storage.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring.workspace = true
 
 [dev-dependencies]
 cleanroom-server.workspace = true

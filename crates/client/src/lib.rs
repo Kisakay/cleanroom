@@ -232,6 +232,42 @@ impl Client {
         self.call(self.http.post(self.url("/api/v1/auth/device-login")).json(&body)).await
     }
 
+    /// Any authenticated request: (status, body). For clients that speak the API themselves (the Android app).
+    pub async fn raw(&self, session: &SessionToken, method: &str, path: &str, body: Option<Vec<u8>>)
+                     -> Result<(u16, Vec<u8>)> {
+        let method = reqwest::Method::from_bytes(method.as_bytes()).context("bad HTTP method")?;
+        if !path.starts_with("/api/") {
+            bail!("only API paths can be requested");
+        }
+        let mut request = self.http.request(method, self.url(path)).bearer_auth(&session.token);
+        if let Some(body) = body {
+            request = request.header(reqwest::header::CONTENT_TYPE, "application/json").body(body);
+        }
+        let response = request.send().await.with_context(|| format!("cannot reach {}", self.base))?;
+        Ok((response.status().as_u16(), response.bytes().await?.to_vec()))
+    }
+
+    /// Where a file stands on the server, by its SHA-256.
+    pub async fn upload_state(&self, session: &SessionToken, sha256: &str) -> Result<cleanroom_api::UploadStatus> {
+        self.call(self.http.get(self.url(&format!("/api/v1/uploads/{sha256}"))).bearer_auth(&session.token)).await
+    }
+
+    /// Sends a file, streamed from disk; the server checks it against `sha256`.
+    pub async fn upload(&self, session: &SessionToken, sha256: &str, name: &str, modified_ms: Option<i64>,
+                        file: tokio::fs::File) -> Result<cleanroom_api::UploadStatus> {
+        let size = file.metadata().await?.len();
+        let mut query = vec![("name", name.to_string())];
+        if let Some(ms) = modified_ms {
+            query.push(("modified", ms.to_string()));
+        }
+        let request = self.http.put(self.url(&format!("/api/v1/uploads/{sha256}")))
+            .bearer_auth(&session.token)
+            .query(&query)
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .body(reqwest::Body::from(file));
+        self.call(request).await
+    }
+
     /// Forgets the device key of this remote on this computer.
     pub fn forget_key(&self) {
         self.keys.forget(&key_account(&self.name, &self.remote));
