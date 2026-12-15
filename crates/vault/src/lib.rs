@@ -1,6 +1,7 @@
 //! Cleanroom vault: an encrypted library whose plaintext only ever exists in RAM. See `PROTOCOL.md`.
 
 pub mod content;
+pub mod daemon;
 pub mod mount;
 pub mod inbox;
 pub mod keys;

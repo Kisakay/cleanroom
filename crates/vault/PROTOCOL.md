@@ -110,6 +110,16 @@ K_file = HKDF-SHA-512(salt = X-Wing ciphertext, IKM = shared secret, info = "cle
 K_content. On the next unlock, each sealed file is decrypted into the library (through the mount, so re-encrypted
 under K_content) and removed.
 
+## Processes
+
+The mount is served by a process of its own, which alone holds the keys. A program must not use a FUSE file
+system it serves itself: SQLite maps its WAL index with `mmap`, and a page fault on the mount then waits, with the
+process's memory lock held, for a reply the same process has to produce. `cleanroomd --vault` therefore starts
+`cleanroomd --vault-daemon`, sends it the words or the passphrase as one JSON line on a pipe, and only uses the
+mount point. The daemon unlocks, mounts, imports the sealed files and answers; the line `lock`, or the end of its
+input when the server dies, unmounts it. `cleanroom vault mount` is such a process too: other programs use its
+mount.
+
 ## Keys in memory
 
 The unwrapped keys live in one page locked with `mlock` (never swapped) and are zeroised when the vault is
@@ -151,4 +161,5 @@ your session), and someone who has the 24 words.
 | Names round-trip, hide their length to 32 bytes, and long names work | `names::tests` |
 | Sealed files open only with the vault's key | `tests/inbox.rs` |
 | No plaintext reaches the vault directory | `tests/mount.rs::no_plaintext_on_disk` |
-| SQLite works on the mount; a video read from its middle decrypts only those blocks | `tests/mount.rs` |
+| SQLite works on the mount; a video read from its middle decrypts only those blocks (382 of 16384 for 1 MiB at 40 MiB of a 64 MiB file, the kernel's read-ahead included) | `tests/mount.rs` |
+| The server starts sealed, refuses a wrong key, serves the library once unlocked, unmounts on lock and on exit, and the vault directory never holds a readable file | `crates/server/tests/vault.rs` (runs the real binary) |
