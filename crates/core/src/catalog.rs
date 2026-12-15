@@ -1050,6 +1050,57 @@ pub fn mount_candidates() -> Vec<PathBuf> {
     }
 }
 
+/// Phones (MTP) and cameras (PTP) known to gvfs but not mounted yet, from `gio mount -li` and the names of the
+/// folders already mounted under gvfs (`mtp:host=X` for `mtp://X/`).
+fn unmounted_phones(listing: &str, mounted: &[String]) -> Vec<String> {
+    listing
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("activation_root="))
+        .filter(|root| root.starts_with("mtp://") || root.starts_with("gphoto2://"))
+        .filter(|root| {
+            let (scheme, host) = root.split_once("://").unwrap_or_default();
+            let folder = format!("{scheme}:host={}", host.trim_end_matches('/'));
+            !mounted.contains(&folder)
+        })
+        .map(str::to_string)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Mounts the phones and cameras plugged in but not mounted (Linux, through gvfs's `gio`), as a file manager would,
+/// so that their DCIM folder can be found. A phone that refuses (locked, or not in file transfer mode) is tried again
+/// at most every 30 seconds. Does nothing where `gio` is missing.
+pub fn mount_phones() {
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::{Command, Stdio};
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+        static TRIED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+        let Ok(output) = Command::new("gio").args(["mount", "-li"]).stderr(Stdio::null()).output() else { return };
+        let uid = unsafe { libc::getuid() };
+        let mounted: Vec<String> = fs::read_dir(format!("/run/user/{uid}/gvfs"))
+            .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        for root in unmounted_phones(&String::from_utf8_lossy(&output.stdout), &mounted) {
+            {
+                let mut tried = TRIED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let tried = tried.get_or_insert_with(HashMap::new);
+                if tried.get(&root).is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+                    continue;
+                }
+                tried.insert(root.clone(), Instant::now());
+            }
+            let status = Command::new("gio").args(["mount", &root]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            match status {
+                Ok(status) if status.success() => log::info!("Mounted {root}"),
+                _ => log::debug!("Could not mount {root} yet (locked, or not in file transfer mode?)"),
+            }
+        }
+    }
+}
+
 /// DCIM folders of plugged-in SD cards, USB sticks and phones (MTP through gvfs on Linux).
 pub fn find_dcim(mounts: Option<Vec<PathBuf>>, depth: usize) -> Vec<PathBuf> {
     let mut result: HashSet<PathBuf> = HashSet::new();
@@ -1346,6 +1397,17 @@ pub fn statistics_json(stats: &Statistics) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugged_phones_not_mounted_yet_are_found() {
+        let listing = "Drive(0): Samsung SSD\nVolume(0): CPH2697\n  Type: GProxyVolume (GProxyVolumeMonitorMTP)\n  \
+                       activation_root=mtp://OPPO_CPH2697_SERIAL/\nVolume(1): Camera\n  activation_root=gphoto2://Canon/\n\
+                       Volume(2): USB stick\n  activation_root=file:///run/media/stick\n";
+        assert_eq!(unmounted_phones(listing, &[]), ["gphoto2://Canon/", "mtp://OPPO_CPH2697_SERIAL/"]);
+        let mounted = ["mtp:host=OPPO_CPH2697_SERIAL".to_string()];
+        assert_eq!(unmounted_phones(listing, &mounted), ["gphoto2://Canon/"], "already mounted: left alone");
+        assert!(unmounted_phones("", &[]).is_empty());
+    }
 
     #[test]
     fn date_queries() {

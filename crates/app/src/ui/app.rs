@@ -12,7 +12,7 @@ use super::common::{self, theme, AppRequest, Answer, Config, Shared};
 use super::gallery::Gallery;
 use super::pages::{Cleanup, Importer, Page, RemotePage, ReviewPage, ServersPage, StoragePage, ToolsPage};
 use super::tray::{self, InstanceServer, Tray, TrayEvent};
-use cleanroom_core::catalog::{find_dcim, mount_candidates};
+use cleanroom_core::catalog::{find_dcim, mount_candidates, mount_phones};
 use cleanroom_core::util::{self, Flag};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -250,6 +250,8 @@ impl Cleanroom {
                 .collect();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
+                // A phone plugged in is not always mounted by the desktop: mount it, as a file manager would.
+                mount_phones();
                 let mounts = mount_candidates();
                 let scanned = mounts.iter()
                     .filter(|mount| !known.iter().any(|(known, fresh)| known == *mount && *fresh))
