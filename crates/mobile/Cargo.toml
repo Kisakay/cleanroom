@@ -1,0 +1,23 @@
+[package]
+name = "cleanroom-mobile"
+description = "Native side of the Cleanroom Android app: the Cleanroom client (pinned TLS, hybrid post-quantum device keys, uploads) behind plain JNI calls."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cleanroom-api.workspace = true
+cleanroom-client.workspace = true
+anyhow.workspace = true
+jni = "0.21"
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
