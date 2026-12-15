@@ -103,7 +103,8 @@ fn pair(url: &str, fingerprint: &str, username: &str, password: &str, totp: &str
     let remote = runtime().block_on(async {
         let totp = Some(totp.trim()).filter(|t| !t.is_empty());
         let session = client.password_login(username.trim(), password, totp).await?;
-        client.enroll(&session, device, &[Scope::Read, Scope::Upload, Scope::Organise]).await
+        // Delete: reviewing duplicates sets one copy aside; the phone never deletes from the library otherwise.
+        client.enroll(&session, device, &[Scope::Read, Scope::Upload, Scope::Organise, Scope::Delete]).await
     })?;
     let mut remotes = Remotes::load(&dir)?;
     remotes.remotes.insert(REMOTE.into(), remote.clone());

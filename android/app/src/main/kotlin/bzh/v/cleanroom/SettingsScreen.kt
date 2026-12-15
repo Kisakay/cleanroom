@@ -1,8 +1,10 @@
 package bzh.v.cleanroom
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -19,7 +21,12 @@ import org.json.JSONObject
 @Composable
 fun SettingsScreen(modifier: Modifier, account: JSONObject, onSignedOut: () -> Unit) {
     val context = LocalContext.current
-    Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    var reviewing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    if (reviewing) {
+        ReviewScreen(modifier, onBack = { reviewing = false })
+        return
+    }
+    Column(modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("More", style = MaterialTheme.typography.headlineSmall)
         val stats by androidx.compose.runtime.produceState<org.json.JSONObject?>(null) { value = runCatching { Api.stats() }.getOrNull() }
         val jobs by androidx.compose.runtime.produceState(emptyList<org.json.JSONObject>()) {
@@ -30,6 +37,26 @@ fun SettingsScreen(modifier: Modifier, account: JSONObject, onSignedOut: () -> U
             Text("${s.optLong("media")} items: ${s.optLong("images")} photos, ${s.optLong("videos")} videos, " +
                  "%.1f GB".format(s.optLong("bytes") / 1e9))
             Text("${s.optLong("favorites")} favourites · ${s.optLong("albums")} albums · ${s.optLong("undated")} undated")
+        }
+        stats?.let { s ->
+            if (s.optLong("pending_review") > 0) {
+                androidx.compose.material3.Button(onClick = { reviewing = true }) {
+                    Text("Review ${s.optLong("pending_review")} possible duplicates")
+                }
+            }
+        }
+        val storage by androidx.compose.runtime.produceState<org.json.JSONObject?>(null) {
+            value = runCatching { Api.storage() }.getOrNull()
+        }
+        storage?.let { s ->
+            for ((key, title) in listOf("by_year" to "By year", "by_camera" to "By camera")) {
+                val lines = s.optJSONArray(key) ?: continue
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                (0 until minOf(lines.length(), 6)).map { lines.getJSONObject(it) }.forEach { line ->
+                    Text("${line.optString("label")}: ${line.optLong("count")} · %.1f GB".format(line.optLong("bytes") / 1e9),
+                         style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
         if (jobs.isNotEmpty()) {
             Text("Server jobs", style = MaterialTheme.typography.titleMedium)

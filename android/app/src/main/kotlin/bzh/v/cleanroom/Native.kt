@@ -126,6 +126,31 @@ object Api {
         post("/api/v1/albums/${album.id}/items/remove", JSONObject().put("paths", JSONArray(items.map { it.path })))
     }
 
+    suspend fun duplicates(): List<Duplicate> {
+        val list = get("/api/v1/duplicates") as JSONArray
+        return (0 until list.length()).map { Duplicate.from(list.getJSONObject(it)) }
+    }
+
+    /** `confirm` keeps the first, `swap` the second, `both` keeps both. */
+    suspend fun resolve(pair: Duplicate, action: String) {
+        post("/api/v1/duplicates/${pair.id}", JSONObject().put("action", action))
+    }
+
+    suspend fun storage(): JSONObject = get("/api/v1/storage") as JSONObject
+
+    /** Protects an album with a password, or (`null`) removes it. */
+    suspend fun setAlbumPassword(album: Album, password: String?) {
+        post("/api/v1/albums/${album.id}/password", JSONObject().put("password", password ?: JSONObject.NULL))
+    }
+
+    suspend fun lockAlbum(album: Album) { post("/api/v1/albums/${album.id}/lock") }
+
+    /** A read-only link to an album, valid `days` days; returns the token. */
+    suspend fun share(album: Album, days: Int, password: String?): String {
+        val body = JSONObject().put("days", days).put("password", password?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
+        return (post("/api/v1/albums/${album.id}/shares", body) as JSONObject).getString("token")
+    }
+
     suspend fun albums(): List<Album> {
         val list = get("/api/v1/albums") as JSONArray
         return (0 until list.length()).map { Album.from(list.getJSONObject(it)) }
@@ -235,5 +260,18 @@ object Blur {
 
     suspend fun reload() {
         runCatching { Api.blurred() }.onSuccess { paths = it }
+    }
+}
+
+data class Duplicate(val id: Long, val keep: String, val other: String, val label: String, val keepSize: Long,
+                     val otherSize: Long, val keepDims: String, val otherDims: String) {
+    companion object {
+        private fun dims(json: JSONObject, key: String) =
+            json.optJSONArray(key)?.let { "${it.optInt(0)} × ${it.optInt(1)}" } ?: ""
+
+        fun from(json: JSONObject) = Duplicate(
+            json.getLong("id"), json.getString("keep_path"), json.getString("other_path"), json.optString("label"),
+            json.optLong("keep_size"), json.optLong("other_size"), dims(json, "keep_dims"), dims(json, "other_dims"),
+        )
     }
 }

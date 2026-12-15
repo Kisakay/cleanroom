@@ -91,9 +91,12 @@ fun AlbumsScreen(modifier: Modifier) {
     if (shown != null) {
         BackHandler { open = null }
         PhotoGrid(modifier, album = shown, load = { offset -> Api.albumItems(shown.id, offset, 300) }, header = {
-            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { open = null }) { Text("← Albums") }
-                Text(shown.name, style = MaterialTheme.typography.titleLarge)
+            Column {
+                Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 8.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { open = null }) { Text("← Albums") }
+                    Text(shown.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                }
+                AlbumActions(shown, onLocked = { open = null; reload++ })
             }
         })
         return
@@ -194,4 +197,57 @@ private fun NameDialog(initial: String, title: String = "Name", onDone: (String?
             }
         }) { Text("Save") }
     }, dismissButton = { TextButton(onClick = { onDone(null) }) { Text("Cancel") } })
+}
+
+/** An album's password and share link. */
+@Composable
+private fun AlbumActions(album: Album, onLocked: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var asking by remember { mutableStateOf<String?>(null) }
+    var input by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf<String?>(null) }
+    Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = { input = ""; asking = "share" }) { Text("Share link") }
+        if (album.locked) {
+            TextButton(onClick = { scope.launch { runCatching { Api.lockAlbum(album) }; onLocked() } }) { Text("Lock now") }
+            TextButton(onClick = {
+                scope.launch { runCatching { Api.setAlbumPassword(album, null) }.fold({ note = "Password removed." }, { note = it.message }) }
+            }) { Text("Remove password") }
+        } else {
+            TextButton(onClick = { input = ""; asking = "password" }) { Text("Lock with a password") }
+        }
+    }
+    note?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall) }
+    asking?.let { what ->
+        AlertDialog(onDismissRequest = { asking = null },
+                    title = { Text(if (what == "share") "Share “${album.name}”" else "Lock “${album.name}”") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (what == "share") "A read-only link, valid 7 days. Optional password:"
+                     else "Its photos then disappear from everywhere else until it is unlocked (at least 4 characters).",
+                     style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(input, { input = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                                  label = { Text("Password") })
+            }
+        }, confirmButton = {
+            TextButton(onClick = {
+                val password = input
+                asking = null
+                scope.launch {
+                    if (what == "share") {
+                        runCatching { Api.share(album, 7, password) }.onSuccess { token ->
+                            val url = "${Account.current?.text("url")}/s/$token"
+                            val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                                .setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, url)
+                            context.startActivity(android.content.Intent.createChooser(send, "Share ${album.name}"))
+                            note = "Link: $url (it works where the server can be reached)."
+                        }.onFailure { note = it.message }
+                    } else {
+                        runCatching { Api.setAlbumPassword(album, password) }
+                            .fold({ note = "Locked with a password: it stays open on this phone for 15 minutes." }, { note = it.message })
+                    }
+                }
+            }) { Text(if (what == "share") "Create the link" else "Lock") }
+        }, dismissButton = { TextButton(onClick = { asking = null }) { Text("Cancel") } })
+    }
 }
