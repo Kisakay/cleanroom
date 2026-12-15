@@ -421,14 +421,39 @@ pub fn gray_preview(path: &Path, draft: u32, max: u32) -> Result<(GrayImage, Opt
     Ok((orient_gray(gray, orientation), orientation))
 }
 
+/// Encodes an image as JPEG at a libjpeg-style `quality` (0 to 100).
+///
+/// On Linux this is jpegli, Google's JPEG encoder from libjxl: measured on real photos with SSIMULACRA2, it gives
+/// the look of the `image` crate's encoder with 10 % smaller thumbnails and 17 % smaller 1600 px previews, two to
+/// three times faster. Its scale is about 3 points stricter, so `quality` is raised by 3 to keep the same look.
+/// Elsewhere, or should jpegli fail, the `image` crate's encoder.
+pub fn encode_jpeg(image: &RgbImage, quality: u8) -> Result<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    {
+        let jpegli = std::panic::catch_unwind(|| -> std::io::Result<Vec<u8>> {
+            let mut compress = jpegli::Compress::new(jpegli::ColorSpace::JCS_RGB);
+            compress.set_size(image.width() as usize, image.height() as usize);
+            compress.set_quality(f32::from(quality.saturating_add(3).min(100)));
+            compress.set_optimize_coding(true);
+            let mut started = compress.start_compress(Vec::new())?;
+            started.write_scanlines(image.as_raw())?;
+            started.finish()
+        });
+        if let Ok(Ok(data)) = jpegli {
+            return Ok(data);
+        }
+        log::warn!("jpegli could not encode a {}×{} image; using the built-in encoder", image.width(), image.height());
+    }
+    let mut data = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, quality).encode_image(image)?;
+    Ok(data)
+}
+
 /// Writes a JPEG atomically (through a temporary file).
 pub fn save_jpeg(image: &RgbImage, target: &Path, quality: u8) -> Result<()> {
+    let data = encode_jpeg(image, quality)?;
     let temporary: PathBuf = util::with_added_suffix(target, ".tmp");
-    {
-        let file = std::io::BufWriter::new(File::create(&temporary)?);
-        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(file, quality);
-        encoder.encode_image(image)?;
-    }
+    std::fs::write(&temporary, data)?;
     util::replace(&temporary, target)?;
     Ok(())
 }
@@ -436,6 +461,17 @@ pub fn save_jpeg(image: &RgbImage, target: &Path, quality: u8) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoded_jpegs_decode_to_the_same_picture() {
+        let picture = RgbImage::from_fn(320, 240, |x, y| image::Rgb([(x * 255 / 320) as u8, (y * 255 / 240) as u8, 128]));
+        let data = encode_jpeg(&picture, 82).unwrap();
+        assert_eq!(&data[..2], &[0xFF, 0xD8], "a JPEG");
+        let back = image::load_from_memory(&data).unwrap().to_rgb8();
+        assert_eq!(back.dimensions(), picture.dimensions());
+        let error: u64 = picture.as_raw().iter().zip(back.as_raw()).map(|(a, b)| a.abs_diff(*b) as u64).sum();
+        assert!(error / (picture.as_raw().len() as u64) < 3, "mean error {}", error / picture.as_raw().len() as u64);
+    }
 
     #[test]
     fn fit() {

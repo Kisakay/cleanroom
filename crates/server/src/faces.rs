@@ -321,9 +321,7 @@ pub async fn thumbnail(State(state): State<Arc<AppState>>, caller: Caller, UrlPa
         let side = (side as u32).min(picture.width() - x).min(picture.height() - y).max(1);
         let crop = image::imageops::crop_imm(&picture, x, y, side, side).to_image();
         let small = image::imageops::resize(&crop, 160, 160, image::imageops::FilterType::Triangle);
-        let mut out = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&small)?;
-        Ok(out)
+        cleanroom_core::imaging::encode_jpeg(&small, 85)
     })
     .await
     .map_err(|e| anyhow!("{e}"))??;

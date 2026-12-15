@@ -1150,8 +1150,7 @@ fn encode_jpeg(path: &Path, options: &ExportOptions) -> Result<Vec<u8>> {
             picture = image::imageops::resize(&picture, w, h, image::imageops::FilterType::Lanczos3);
         }
     }
-    let mut data = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 90).encode_image(&picture)?;
+    let mut data = crate::imaging::encode_jpeg(&picture, 90)?;
     if !options.strip_metadata {
         // Copy the original EXIF without the orientation (already applied).
         if let Ok(mut metadata) = little_exif::metadata::Metadata::new_from_path(path) {

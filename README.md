@@ -106,6 +106,9 @@ The interface loads its graphics libraries at runtime (OpenGL, xkbcommon, Waylan
 `libxkbcommon`, `wayland`, the X11 libraries (`libx11`, `libxcursor`, `libxi`, `libxrandr`) and `ffmpeg`, with
 `LD_LIBRARY_PATH` set accordingly. If you run the binary yourself, make sure these libraries are reachable.
 
+On Linux, thumbnails, previews and exports are encoded with jpegli (Google's JPEG encoder from libjxl), built from
+source: the build needs `cmake` and a C++ compiler. Other systems use the built-in encoder.
+
 When building with rustup on NixOS, use the system linker:
 
 ```sh

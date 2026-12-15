@@ -41,6 +41,10 @@ log = { workspace = true, features = ["std"] }
 tempfile.workspace = true
 libheif-rs = { workspace = true, optional = true }
 
+# Google's jpegli JPEG encoder (from libjxl, BSD-3-Clause; built from source, needs cmake and a C++ compiler).
+[target.'cfg(target_os = "linux")'.dependencies]
+jpegli = "0.1"
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 

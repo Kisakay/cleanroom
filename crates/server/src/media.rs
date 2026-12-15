@@ -40,9 +40,7 @@ fn blur_jpeg(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
     let tiny = image::imageops::resize(&picture, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1),
                                        image::imageops::FilterType::Triangle);
     let blurred = image::imageops::resize(&tiny, w, h, image::imageops::FilterType::Triangle);
-    let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&blurred)?;
-    Ok(out)
+    cleanroom_core::imaging::encode_jpeg(&blurred, 80)
 }
 
 /// The blurred version of a JPEG response.
