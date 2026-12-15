@@ -194,6 +194,90 @@ fn upload(fd: jint, sha: &str, name: &str, modified_ms: jlong) -> Result<Value> 
     Ok(serde_json::to_value(status.state)?)
 }
 
+// --------------------------------------------------------------------------- video relay
+
+/// Android's media player cannot trust a pinned self-signed certificate, so videos are relayed: the player reads
+/// `http://127.0.0.1:<port>/<secret>/api/...` and the relay fetches it over the pinned TLS connection, ranges
+/// included (seeking). Every app of the phone can reach 127.0.0.1: the random secret in the path keeps them out.
+struct Relay {
+    port: u16,
+    secret: String,
+}
+
+fn relay() -> Result<&'static Relay> {
+    static RELAY: OnceLock<Relay> = OnceLock::new();
+    if let Some(relay) = RELAY.get() {
+        return Ok(relay);
+    }
+    let mut bytes = [0u8; 24];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))?;
+    let secret: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let listener = runtime().block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+    let port = listener.local_addr()?.port();
+    let accepted_secret = secret.clone();
+    runtime().spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let secret = accepted_secret.clone();
+            tokio::spawn(async move {
+                let _ = relay_one(stream, &secret).await;
+            });
+        }
+    });
+    Ok(RELAY.get_or_init(|| Relay { port, secret }))
+}
+
+/// One request: `GET /<secret>/api/...`, forwarded with its `Range`, the answer streamed back.
+async fn relay_one(mut stream: tokio::net::TcpStream, secret: &str) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 16 * 1024 || stream.read(&mut byte).await? == 0 {
+            return Ok(());
+        }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head);
+    let mut lines = head.split("\r\n");
+    let mut parts = lines.next().unwrap_or("").split(' ');
+    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let range = lines.find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("range")).map(|(_, v)| v.trim().to_string()));
+    let path = target.strip_prefix('/').and_then(|t| t.strip_prefix(secret)).filter(|p| p.starts_with("/api/"));
+    let Some(path) = path.filter(|_| method == "GET" || method == "HEAD") else {
+        stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+        return Ok(());
+    };
+    let client = client()?;
+    let mut response = client.stream(&session(&client, false).await?, path, range.as_deref()).await?;
+    if response.status().as_u16() == 401 {
+        response = client.stream(&session(&client, true).await?, path, range.as_deref()).await?;
+    }
+    let status = response.status();
+    let mut out = format!("HTTP/1.1 {} {}\r\n", status.as_u16(), status.canonical_reason().unwrap_or(""));
+    for name in ["content-type", "content-length", "content-range", "accept-ranges", "last-modified", "etag"] {
+        if let Some(value) = response.headers().get(name).and_then(|v| v.to_str().ok()) {
+            out.push_str(&format!("{name}: {value}\r\n"));
+        }
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    stream.write_all(out.as_bytes()).await?;
+    if method == "GET" {
+        while let Some(chunk) = response.chunk().await? {
+            stream.write_all(&chunk).await?;
+        }
+    }
+    stream.flush().await?;
+    Ok(())
+}
+
+fn relay_url(path: &str) -> Result<Value> {
+    if !path.starts_with("/api/") {
+        bail!("only API paths can be relayed");
+    }
+    let relay = relay()?;
+    Ok(Value::String(format!("http://127.0.0.1:{}/{}{path}", relay.port, relay.secret)))
+}
+
 // --------------------------------------------------------------------------- JNI
 
 fn reply(env: &mut JNIEnv, result: Result<Value>) -> jstring {
@@ -262,6 +346,12 @@ pub extern "system" fn Java_bzh_v_cleanroom_Native_bytes(mut env: JNIEnv, _: JCl
     }
 }
 
+/// A local URL the media player can read `path` (an API path) from; see the video relay.
+#[no_mangle]
+pub extern "system" fn Java_bzh_v_cleanroom_Native_relayUrl(mut env: JNIEnv, _: JClass, path: JString) -> jstring {
+    guarded(&mut env, |env| relay_url(&text(env, &path)))
+}
+
 #[no_mangle]
 pub extern "system" fn Java_bzh_v_cleanroom_Native_sha256(mut env: JNIEnv, _: JClass, fd: jint) -> jstring {
     guarded(&mut env, |_| sha256(fd))
@@ -281,6 +371,29 @@ pub extern "system" fn Java_bzh_v_cleanroom_Native_upload(mut env: JNIEnv, _: JC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_relay_answers_only_with_its_secret_and_only_for_api_paths() {
+        use std::io::{Read, Write};
+        let url = match relay_url("/api/v1/media/original?path=a.mp4").unwrap() {
+            Value::String(url) => url,
+            other => panic!("{other}"),
+        };
+        let relay = relay().unwrap();
+        assert!(url.starts_with(&format!("http://127.0.0.1:{}/{}/api/", relay.port, relay.secret)));
+        assert_eq!(relay.secret.len(), 48);
+        assert!(relay_url("/etc/passwd").is_err());
+        let ask = |target: &str| {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", relay.port)).unwrap();
+            write!(stream, "GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let mut answer = String::new();
+            let _ = stream.read_to_string(&mut answer);
+            answer
+        };
+        assert!(ask("/wrong-secret/api/v1/health").starts_with("HTTP/1.1 403"));
+        assert!(ask(&format!("/{}/etc/passwd", relay.secret)).starts_with("HTTP/1.1 403"));
+        assert!(ask("/api/v1/health").starts_with("HTTP/1.1 403"), "no secret");
+    }
 
     #[test]
     fn the_hash_of_a_lent_file_is_its_sha256_and_the_lender_keeps_its_descriptor() {

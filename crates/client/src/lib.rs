@@ -247,6 +247,18 @@ impl Client {
         Ok((response.status().as_u16(), response.bytes().await?.to_vec()))
     }
 
+    /// A GET whose body the caller reads as it comes, with an optional `Range` passed through (video playback).
+    pub async fn stream(&self, session: &SessionToken, path: &str, range: Option<&str>) -> Result<reqwest::Response> {
+        if !path.starts_with("/api/") {
+            bail!("only API paths can be requested");
+        }
+        let mut request = self.http.get(self.url(path)).bearer_auth(&session.token);
+        if let Some(range) = range {
+            request = request.header(reqwest::header::RANGE, range);
+        }
+        request.send().await.with_context(|| format!("cannot reach {}", self.base))
+    }
+
     /// Where a file stands on the server, by its SHA-256.
     pub async fn upload_state(&self, session: &SessionToken, sha256: &str) -> Result<cleanroom_api::UploadStatus> {
         self.call(self.http.get(self.url(&format!("/api/v1/uploads/{sha256}"))).bearer_auth(&session.token)).await
