@@ -821,3 +821,22 @@ pub struct UpdateMedia {
     pub favorite: Option<bool>,
     pub rating: Option<i64>,
 }
+
+/// `GET /api/v1/places?zoom=`: photos with GPS coordinates, grouped by area for a map at that zoom level.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    /// Mean position of the photos of the group.
+    pub lat: f64,
+    pub lon: f64,
+    pub count: i64,
+    /// The newest photo of the group.
+    pub cover: String,
+    /// The area of the group, for `GET /api/v1/places/photos` (south and west included, north and east not).
+    pub south: f64,
+    pub west: f64,
+    pub north: f64,
+    pub east: f64,
+    /// Capture dates of the oldest and newest dated photos.
+    pub first: Option<String>,
+    pub last: Option<String>,
+}

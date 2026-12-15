@@ -7,6 +7,7 @@ pub mod ai;
 pub mod albums;
 pub mod faces;
 pub mod media;
+pub mod places;
 pub mod rules;
 pub mod auth;
 pub mod library;
@@ -116,6 +117,8 @@ pub fn router(state: Arc<AppState>) -> Router {
     let web = state.web_root.clone();
     let api = Router::new()
         .route("/api/v1/health", get(health))
+        .route("/api/v1/places", get(places::places))
+        .route("/api/v1/places/photos", get(places::photos))
         .route("/api/v1/vault/status", get(vault::status))
         .route("/api/v1/vault/lock", post(vault::lock))
         .route("/api/v1/stats", get(stats))
@@ -201,7 +204,7 @@ pub(crate) async fn security_headers(mut response: Response) -> Response {
         // writes into index.html is an inline module script.
         (header::CONTENT_SECURITY_POLICY,
          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
-          img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
+          img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
