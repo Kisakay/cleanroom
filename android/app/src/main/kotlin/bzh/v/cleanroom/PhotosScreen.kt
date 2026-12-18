@@ -5,9 +5,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
@@ -100,10 +102,14 @@ fun PhotoGrid(modifier: Modifier, load: suspend (offset: Int) -> MediaPage, head
         LazyVerticalGrid(GridCells.Adaptive(104.dp), state = grid, contentPadding = PaddingValues(2.dp),
                          horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             itemsIndexed(items, key = { _, item -> item.path }) { index, item ->
-                // A sensitive photo shows blurred; the first tap reveals it, the next opens it.
-                RemoteImage(Blur.thumbnail(item), Modifier.aspectRatio(1f).clickable {
-                    if (Blur.hidden(item)) Blur.reveal(item) else open = index
-                })
+                Box(Modifier.aspectRatio(1f)) {
+                    // A sensitive photo shows blurred; the first tap reveals it, the next opens it.
+                    RemoteImage(Blur.thumbnail(item), Modifier.fillMaxSize().clickable {
+                        if (Blur.hidden(item)) Blur.reveal(item) else open = index
+                    })
+                    // A video's thumbnail is one of its frames: the badge tells it from a photo.
+                    if (item.isVideo) VideoBadge(Modifier.align(Alignment.BottomStart).padding(4.dp))
+                }
             }
         }
     }
@@ -163,5 +169,16 @@ fun PhotosScreen(modifier: Modifier) {
                 else -> PhotoGrid(Modifier.weight(1f), load = { offset -> Api.media(offset, 300) })
             }
         }
+    }
+}
+
+/** A play mark in the corner of a video's tile. */
+@Composable
+fun VideoBadge(modifier: Modifier = Modifier) {
+    Box(modifier.background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f),
+                            androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp)) {
+        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.PlayArrow, contentDescription = "Video",
+                                         Modifier.size(16.dp), tint = androidx.compose.ui.graphics.Color.White)
     }
 }
