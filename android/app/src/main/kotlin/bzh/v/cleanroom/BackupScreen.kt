@@ -220,9 +220,27 @@ fun BackupScreen(modifier: Modifier) {
                      style = MaterialTheme.typography.bodySmall)
             }
         }
+        // Android's "media management" access: with it, removing photos the server holds needs no confirmation.
+        var trusted by remember { mutableStateOf(MediaStore.canManageMedia(context)) }
+        val grant = androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) {
+            trusted = MediaStore.canManageMedia(context)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Switch(trusted, onCheckedChange = {
+                // Granted or withdrawn in Android's settings only; the switch shows the answer on return.
+                grant.launch(android.content.Intent(android.provider.Settings.ACTION_REQUEST_MANAGE_MEDIA,
+                                                    android.net.Uri.parse("package:${context.packageName}")))
+            })
+            Column {
+                Text("Remove without asking")
+                Text("Lets Cleanroom remove photos and videos from the phone without a confirmation each time. Only " +
+                     "what the server confirms it holds is ever removed.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
         Text("Free up space", style = MaterialTheme.typography.titleMedium)
-        Text("Removes from the phone the photos and videos that the server confirms are in your library. Android " +
-             "asks you to confirm.", style = MaterialTheme.typography.bodySmall)
+        Text("Removes from the phone the photos and videos that the server confirms are in your library." +
+             if (trusted) "" else " Android asks you to confirm.", style = MaterialTheme.typography.bodySmall)
         OutlinedButton(enabled = running == null && checking == null && (counts["stored"] ?: 0) > 0,
                        onClick = { message = null; scope.launch { freeNow(null) } }) {
             Text(checking?.let { "Checking $it photos with the server…" } ?: "Free up space")
