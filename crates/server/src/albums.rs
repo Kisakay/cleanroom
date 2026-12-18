@@ -16,7 +16,7 @@ use cleanroom_api::{
 use cleanroom_store::albums::ShareRecord;
 use serde::Deserialize;
 
-use crate::auth::{utc, Caller};
+use crate::auth::{utc, Caller, ClientAddr};
 use crate::{AppState, Failure};
 
 const SHARE_PASSWORD_HEADER: &str = "x-share-password";
@@ -213,13 +213,13 @@ pub async fn revoke_share(State(state): State<Arc<AppState>>, caller: Caller, Ur
 }
 
 /// The live share behind a token, with its password checked when it has one.
-async fn open_share(state: &AppState, token: &str, headers: &HeaderMap) -> Result<ShareRecord, Failure> {
+async fn open_share(state: &AppState, token: &str, headers: &HeaderMap, from: ClientAddr) -> Result<ShareRecord, Failure> {
     let gone = || Failure(StatusCode::NOT_FOUND, "This link does not exist or has expired".into());
     let share = state.store.share(&cleanroom_auth::token_hash(token), &utc(chrono::Duration::zero())).await?
         .ok_or_else(gone)?;
     if let Some(stored) = share.password_hash.clone() {
         let key = format!("share:{}", share.id);
-        if state.auth.locked(&key) {
+        if state.auth.locked(&key, from) {
             return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "Too many wrong passwords: try again in 15 minutes".into()));
         }
         let given = headers.get(SHARE_PASSWORD_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
@@ -230,7 +230,7 @@ async fn open_share(state: &AppState, token: &str, headers: &HeaderMap) -> Resul
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         if !valid {
-            state.auth.failed(&key);
+            state.auth.failed(&key, from);
             return Err(Failure(StatusCode::UNAUTHORIZED, "Wrong password".into()));
         }
         state.auth.succeeded(&key);
@@ -238,9 +238,9 @@ async fn open_share(state: &AppState, token: &str, headers: &HeaderMap) -> Resul
     Ok(share)
 }
 
-pub async fn shared(State(state): State<Arc<AppState>>, UrlPath(token): UrlPath<String>, headers: HeaderMap)
+pub async fn shared(State(state): State<Arc<AppState>>, from: ClientAddr, UrlPath(token): UrlPath<String>, headers: HeaderMap)
                     -> Result<Json<SharedAlbum>, Failure> {
-    let share = open_share(&state, &token, &headers).await?;
+    let share = open_share(&state, &token, &headers, from).await?;
     let album = state.store.album(share.album_id).await?.ok_or_else(not_found)?;
     let page = state.store.album_items(share.album_id, 0, cleanroom_api::MAX_PAGE).await?.ok_or_else(not_found)?;
     Ok(Json(SharedAlbum { name: album.name, items: page.items, expires: share.expires }))
@@ -251,9 +251,10 @@ pub struct ThumbnailQuery {
     path: String,
 }
 
-pub async fn shared_thumbnail(State(state): State<Arc<AppState>>, UrlPath(token): UrlPath<String>, headers: HeaderMap,
+pub async fn shared_thumbnail(State(state): State<Arc<AppState>>, from: ClientAddr, UrlPath(token): UrlPath<String>,
+                              headers: HeaderMap,
                               Query(query): Query<ThumbnailQuery>) -> Result<Response, Failure> {
-    let share = open_share(&state, &token, &headers).await?;
+    let share = open_share(&state, &token, &headers, from).await?;
     if !state.store.album_contains(share.album_id, &query.path).await? {
         return Err(Failure(StatusCode::NOT_FOUND, "Not in this album".into()));
     }
@@ -385,12 +386,12 @@ pub async fn set_password(State(state): State<Arc<AppState>>, caller: Caller, Ur
 }
 
 /// Opens a locked album for this user for 15 minutes. Wrong passwords lock the album out for a while.
-pub async fn unlock(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(id): UrlPath<i64>,
+pub async fn unlock(State(state): State<Arc<AppState>>, caller: Caller, from: ClientAddr, UrlPath(id): UrlPath<i64>,
                     Json(request): Json<cleanroom_api::UnlockAlbum>) -> Result<StatusCode, Failure> {
     caller.require(Scope::Read)?;
     let stored = state.store.album_password(id).await?.ok_or_else(|| Failure(StatusCode::BAD_REQUEST, "This album is not locked".into()))?;
     let key = format!("album:{id}:{}", caller.user_id);
-    if state.auth.locked(&key) {
+    if state.auth.locked(&key, from) {
         return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "Too many wrong passwords: try again in 15 minutes".into()));
     }
     let given = request.password;
@@ -398,7 +399,7 @@ pub async fn unlock(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     if !valid {
-        state.auth.failed(&key);
+        state.auth.failed(&key, from);
         return Err(Failure(StatusCode::UNAUTHORIZED, "Wrong password".into()));
     }
     state.auth.succeeded(&key);

@@ -295,7 +295,9 @@ pub async fn serve_router(app: Router, library: &str, bind: SocketAddr, tls: Opt
             }
             let listener = tokio::net::TcpListener::bind(bind).await.with_context(|| format!("listening on {bind}"))?;
             log::info!("Serving {library} on http://{bind}");
-            axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
+            axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+                .with_graceful_shutdown(shutdown)
+                .await?;
         }
         Some(tls) => {
             let handle = axum_server::Handle::new();
@@ -312,7 +314,7 @@ pub async fn serve_router(app: Router, library: &str, bind: SocketAddr, tls: Opt
             axum_server::bind(bind)
                 .acceptor(acceptor)
                 .handle(handle)
-                .serve(app.into_make_service())
+                .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                 .await
                 .with_context(|| format!("serving https on {bind}"))?;
         }

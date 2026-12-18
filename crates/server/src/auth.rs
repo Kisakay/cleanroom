@@ -29,9 +29,14 @@ const PASSWORD_SESSION: chrono::Duration = chrono::Duration::hours(12);
 /// Lifetime of a device session: short, a device signs in again silently.
 const DEVICE_SESSION: chrono::Duration = chrono::Duration::hours(1);
 const CHALLENGE_LIFETIME: chrono::Duration = chrono::Duration::seconds(60);
-/// Failed sign-ins allowed before a lockout, and its length.
+/// Failed sign-ins allowed before a lockout, and its length. Failures older than a lockout are forgotten.
 const MAX_FAILURES: u32 = 5;
 const LOCKOUT: Duration = Duration::from_secs(15 * 60);
+/// Failures allowed from one network address, whatever the account: trying one password on many accounts
+/// (password spraying) is stopped too. Loopback is exempt: whoever is on this computer has the library anyway.
+const MAX_ADDRESS_FAILURES: u32 = 20;
+/// Entries kept in the failure table, so that a flood of made-up names cannot fill the memory.
+const MAX_ENTRIES: usize = 10_000;
 
 pub fn utc(offset: chrono::Duration) -> String {
     (chrono::Utc::now() + offset).format("%Y-%m-%dT%H:%M:%SZ").to_string()
@@ -59,7 +64,8 @@ fn auth_user(user: &UserRecord) -> AuthUser {
 /// Identity of this server (signed into every device sign-in) and the sign-in throttle.
 pub struct AuthState {
     pub server_id: String,
-    failures: Mutex<HashMap<String, (u32, Option<Instant>)>>,
+    /// Per key: failures, end of the lockout if any, time of the last failure.
+    failures: Mutex<HashMap<String, (u32, Option<Instant>, Instant)>>,
     /// Hash of a random password, checked when the account does not exist, at the same cost as a real check.
     dummy_hash: String,
 }
@@ -78,24 +84,45 @@ impl AuthState {
         Ok(Self { server_id, failures: Mutex::default(), dummy_hash })
     }
 
-    pub(crate) fn locked(&self, key: &str) -> bool {
+    /// True while `key`, or the caller's address, is locked out.
+    pub(crate) fn locked(&self, key: &str, from: ClientAddr) -> bool {
         let mut failures = self.failures.lock().unwrap();
-        match failures.get(key) {
-            Some((_, Some(until))) if Instant::now() < *until => true,
-            Some((_, Some(_))) => {
+        let now = Instant::now();
+        let mut check = |key: &str| match failures.get(key) {
+            Some((_, Some(until), _)) if now < *until => true,
+            Some((_, Some(_), _)) => {
                 failures.remove(key); // lockout over
                 false
             }
             _ => false,
-        }
+        };
+        check(key) || from.key().is_some_and(|address| check(&address))
     }
 
-    pub(crate) fn failed(&self, key: &str) {
+    pub(crate) fn failed(&self, key: &str, from: ClientAddr) {
         let mut failures = self.failures.lock().unwrap();
-        let entry = failures.entry(key.to_string()).or_insert((0, None));
-        entry.0 += 1;
-        if entry.0 >= MAX_FAILURES {
-            entry.1 = Some(Instant::now() + LOCKOUT);
+        let now = Instant::now();
+        if failures.len() >= MAX_ENTRIES {
+            // Forget what is neither locked nor recent; if that is not enough, everything but the lockouts.
+            failures.retain(|_, (_, until, last)| until.is_some_and(|u| now < u) || now.duration_since(*last) < LOCKOUT);
+            if failures.len() >= MAX_ENTRIES {
+                failures.retain(|_, (_, until, _)| until.is_some_and(|u| now < u));
+            }
+        }
+        let mut bump = |key: String, limit: u32| {
+            let entry = failures.entry(key).or_insert((0, None, now));
+            if now.duration_since(entry.2) >= LOCKOUT {
+                entry.0 = 0; // old failures are forgotten
+            }
+            entry.0 += 1;
+            entry.2 = now;
+            if entry.0 >= limit {
+                entry.1 = Some(now + LOCKOUT);
+            }
+        };
+        bump(key.to_string(), MAX_FAILURES);
+        if let Some(address) = from.key() {
+            bump(address, MAX_ADDRESS_FAILURES);
         }
     }
 
@@ -106,6 +133,27 @@ impl AuthState {
 
 fn data_encoding_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The network address a request came from, when the server knows it (not in tests that call the router
+/// directly).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClientAddr(pub Option<std::net::IpAddr>);
+
+impl ClientAddr {
+    /// The throttle key of this address; none for loopback or an unknown address.
+    fn key(self) -> Option<String> {
+        self.0.filter(|ip| !ip.is_loopback()).map(|ip| format!("ip:{ip}"))
+    }
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClientAddr {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let info = parts.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>();
+        Ok(ClientAddr(info.map(|info| info.0.ip())))
+    }
 }
 
 // --------------------------------------------------------------------------- request authentication
@@ -258,10 +306,11 @@ pub async fn setup(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(
     Ok((StatusCode::CREATED, deliver(&headers, session, PASSWORD_SESSION)))
 }
 
-pub async fn login(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(request): Json<LoginRequest>)
+pub async fn login(State(state): State<Arc<AppState>>, from: ClientAddr, headers: HeaderMap,
+                   Json(request): Json<LoginRequest>)
                    -> Result<impl axum::response::IntoResponse, Failure> {
     let key = format!("user:{}", request.username.to_lowercase());
-    if state.auth.locked(&key) {
+    if state.auth.locked(&key, from) {
         return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "Too many failed attempts: try again in 15 minutes".into()));
     }
     let wrong = || Failure(StatusCode::UNAUTHORIZED, "Wrong username or password".into());
@@ -273,7 +322,7 @@ pub async fn login(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let Some(user) = user.filter(|u| matches && u.disabled == 0) else {
-        state.auth.failed(&key);
+        state.auth.failed(&key, from);
         audit(&state, None, "login_failed", &format!("password, {}", request.username)).await;
         return Err(wrong());
     };
@@ -288,7 +337,7 @@ pub async fn login(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(
             None => false,
         };
         if !fresh {
-            state.auth.failed(&key);
+            state.auth.failed(&key, from);
             audit(&state, Some(user.id), "login_failed", "two-factor code").await;
             return Err(Failure(StatusCode::UNAUTHORIZED, "Wrong or already used two-factor code".into()));
         }
@@ -420,16 +469,16 @@ pub async fn challenge(State(state): State<Arc<AppState>>, Json(request): Json<C
     Ok(Json(Challenge { nonce, server_id: state.auth.server_id.clone(), expires }))
 }
 
-pub async fn device_login(State(state): State<Arc<AppState>>, Json(request): Json<DeviceLogin>)
+pub async fn device_login(State(state): State<Arc<AppState>>, from: ClientAddr, Json(request): Json<DeviceLogin>)
                           -> Result<Json<SessionToken>, Failure> {
     let key = format!("device:{}", request.device_id);
-    if state.auth.locked(&key) {
+    if state.auth.locked(&key, from) {
         return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "Too many failed attempts: try again in 15 minutes".into()));
     }
     let refused = || Failure(StatusCode::UNAUTHORIZED, "Device sign-in refused".into());
     // The challenge is consumed first: a nonce is never accepted twice, whatever the outcome.
     if !state.store.take_challenge(&request.nonce, request.device_id, &now()).await? {
-        state.auth.failed(&key);
+        state.auth.failed(&key, from);
         return Err(refused());
     }
     let device = state.store.device(request.device_id).await?.filter(|d| d.revoked.is_none()).ok_or_else(refused)?;
@@ -441,7 +490,7 @@ pub async fn device_login(State(state): State<Arc<AppState>>, Json(request): Jso
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     if !valid {
-        state.auth.failed(&key);
+        state.auth.failed(&key, from);
         audit(&state, Some(user.id), "login_failed", &format!("device {}", device.id)).await;
         return Err(refused());
     }
@@ -550,4 +599,63 @@ pub async fn audit_log(State(state): State<Arc<AppState>>, caller: Caller) -> Re
     caller.require(Scope::Admin)?;
     let entries = state.store.audit_log(200).await?;
     Ok(Json(entries.into_iter().map(|e| cleanroom_api::AuditEntry { id: e.id, at: e.at, user_id: e.user_id, action: e.action, detail: e.detail }).collect()))
+}
+
+#[cfg(test)]
+mod throttle_tests {
+    use super::*;
+
+    fn throttle() -> AuthState {
+        AuthState { server_id: String::new(), failures: Mutex::default(), dummy_hash: String::new() }
+    }
+
+    fn from(ip: &str) -> ClientAddr {
+        ClientAddr(Some(ip.parse().unwrap()))
+    }
+
+    #[test]
+    fn one_address_trying_many_accounts_is_locked_out() {
+        let auth = throttle();
+        let attacker = from("203.0.113.7");
+        for n in 0..MAX_ADDRESS_FAILURES {
+            assert!(!auth.locked(&format!("user:victim{n}"), attacker));
+            auth.failed(&format!("user:victim{n}"), attacker);
+        }
+        // Every account is now refused from that address, even one never tried; other addresses are not.
+        assert!(auth.locked("user:someone-else", attacker));
+        assert!(!auth.locked("user:someone-else", from("198.51.100.1")));
+    }
+
+    #[test]
+    fn an_account_is_locked_after_a_few_failures_and_loopback_is_never_locked_as_an_address() {
+        let auth = throttle();
+        let home = from("127.0.0.1");
+        for _ in 0..MAX_FAILURES {
+            auth.failed("user:me", home);
+        }
+        assert!(auth.locked("user:me", home));
+        assert!(!auth.locked("user:other", home));
+    }
+
+    #[test]
+    fn old_failures_are_forgotten() {
+        let auth = throttle();
+        let address = from("192.0.2.4");
+        for _ in 0..MAX_FAILURES - 1 {
+            auth.failed("user:me", address);
+        }
+        // Pretend the last failure happened longer ago than a lockout.
+        auth.failures.lock().unwrap().get_mut("user:me").unwrap().2 = Instant::now() - LOCKOUT - Duration::from_secs(1);
+        auth.failed("user:me", address);
+        assert!(!auth.locked("user:me", address));
+    }
+
+    #[test]
+    fn the_table_does_not_grow_without_bound() {
+        let auth = throttle();
+        for n in 0..MAX_ENTRIES + 500 {
+            auth.failed(&format!("user:made-up-{n}"), ClientAddr::default());
+        }
+        assert!(auth.failures.lock().unwrap().len() <= MAX_ENTRIES);
+    }
 }
