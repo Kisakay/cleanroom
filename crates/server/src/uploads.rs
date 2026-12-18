@@ -91,14 +91,51 @@ pub struct UploadQuery {
     modified: Option<i64>,
 }
 
+/// Space always left free on the library's disk (default 2 GiB; `CLEANROOM_MIN_FREE_BYTES` to change it): a
+/// full disk can damage the catalogue, and the import needs room to work.
+fn reserve() -> u64 {
+    std::env::var("CLEANROOM_MIN_FREE_BYTES").ok().and_then(|v| v.parse().ok()).unwrap_or(2 << 30)
+}
+
+fn disk_full() -> Failure {
+    Failure(StatusCode::INSUFFICIENT_STORAGE, "The server's disk is almost full: free some space on it first".into())
+}
+
+/// True when `needed` bytes fit on the disk of `path` with the reserve left free. Unknown space is no reason to
+/// refuse.
+fn room_for(path: &Path, needed: u64) -> bool {
+    fs4::available_space(path).map_or(true, |free| free >= needed.saturating_add(reserve()))
+}
+
+/// The upload stopped because the disk filled up.
+#[derive(Debug)]
+struct DiskFull;
+
+impl std::fmt::Display for DiskFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the disk is almost full")
+    }
+}
+
+impl std::error::Error for DiskFull {}
+
 /// `PUT /api/v1/uploads/{sha256}?name=&modified=`, the file as the body.
 pub async fn upload(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(sha): UrlPath<String>,
-                    Query(query): Query<UploadQuery>, body: Body) -> Result<Json<UploadStatus>, Failure> {
+                    Query(query): Query<UploadQuery>, headers: axum::http::HeaderMap, body: Body)
+                    -> Result<Json<UploadStatus>, Failure> {
     caller.require(Scope::Upload)?;
     let sha = valid_sha(&sha)?;
     let current = state_of(&state, &sha).await?;
     if current != UploadState::Missing {
         return Ok(Json(UploadStatus { sha256: sha, state: current }));
+    }
+    // A size announced that cannot fit is refused before anything is received: twice the file, since the import
+    // copies it into the library before deleting the upload.
+    let announced = headers.get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    if !room_for(&state.library, announced.saturating_mul(2)) {
+        log::warn!("Upload of {announced} bytes refused: the disk is almost full");
+        return Err(disk_full());
     }
     let uploads = folder(&state.library);
     let partial_dir = uploads.join(".partial");
@@ -108,6 +145,10 @@ pub async fn upload(State(state): State<Arc<AppState>>, caller: Caller, UrlPath(
         Ok(result) => result,
         Err(e) => {
             let _ = tokio::fs::remove_file(&partial).await;
+            if e.is::<DiskFull>() {
+                log::warn!("Upload stopped: the disk is almost full");
+                return Err(disk_full());
+            }
             return Err(Failure(StatusCode::BAD_REQUEST, format!("Upload interrupted: {e}")));
         }
     };
@@ -137,8 +178,10 @@ fn unique() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Writes the body to `path`, returning its SHA-256 and size.
+/// Writes the body to `path`, returning its SHA-256 and size. Stops with [`DiskFull`] when the disk fills up
+/// (checked every 64 MiB, for bodies of unknown size).
 async fn receive(body: Body, path: &Path) -> anyhow::Result<(String, u64)> {
+    const CHECK_EVERY: u64 = 64 << 20;
     let mut file = tokio::fs::File::create(path).await?;
     let mut digest = Sha256::new();
     let mut size = 0u64;
@@ -146,6 +189,9 @@ async fn receive(body: Body, path: &Path) -> anyhow::Result<(String, u64)> {
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         digest.update(&chunk);
+        if size / CHECK_EVERY != (size + chunk.len() as u64) / CHECK_EVERY && !room_for(path, size) {
+            return Err(DiskFull.into());
+        }
         size += chunk.len() as u64;
         file.write_all(&chunk).await?;
     }

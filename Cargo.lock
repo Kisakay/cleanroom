@@ -1468,6 +1468,7 @@ dependencies = [
  "cleanroom-store",
  "cleanroom-testkit",
  "cleanroom-vault",
+ "fs4",
  "http-body-util",
  "image",
  "libc",

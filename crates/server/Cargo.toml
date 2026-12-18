@@ -37,6 +37,7 @@ tower-http.workspace = true
 tower.workspace = true
 rcgen.workspace = true
 sha2.workspace = true
+fs4.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 tokio.workspace = true
