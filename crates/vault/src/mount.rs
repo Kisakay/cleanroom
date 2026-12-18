@@ -235,6 +235,17 @@ fn system_time(time: TimeOrNow) -> SystemTime {
 }
 
 impl Filesystem for VaultFs {
+    /// Requests of up to 1 MiB (writes, reads, read-ahead) where the kernel allows it, instead of 128 KiB: on a
+    /// network share every request to the storage is a round trip.
+    fn init(&mut self, _req: &Request, config: &mut fuser::KernelConfig) -> std::io::Result<()> {
+        let _ = config.add_capabilities(fuser::InitFlags::FUSE_MAX_PAGES | fuser::InitFlags::FUSE_BIG_WRITES);
+        let _ = config.set_max_write(1 << 20);
+        if let Err(nearest) = config.set_max_readahead(1 << 20) {
+            let _ = config.set_max_readahead(nearest);
+        }
+        Ok(())
+    }
+
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let result = (|| {
             let child = self.child(parent, name)?;
