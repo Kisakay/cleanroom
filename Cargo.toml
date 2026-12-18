@@ -80,7 +80,7 @@ rcgen = "0.14"
 tokio-rustls = "0.26"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json", "http2", "stream"] }
 webpki-roots = "1"
-tower-http = { version = "0.6", features = ["fs"] }
+tower-http = { version = "0.6", features = ["fs", "catch-panic", "compression-gzip", "compression-br"] }
 keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust", "windows-native"] }
 
 [profile.release]

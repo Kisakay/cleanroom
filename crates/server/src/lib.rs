@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use axum::extract::{Path as UrlPath, Query, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -202,7 +202,33 @@ pub fn router(state: Arc<AppState>) -> Router {
         ),
         None => api,
     };
-    app.layer(axum::middleware::map_response(security_headers)).with_state(state)
+    app.layer(compression())
+        .layer(tower_http::catch_panic::CatchPanicLayer::custom(panicked))
+        .layer(axum::middleware::map_response(security_headers))
+        .with_state(state)
+}
+
+/// gzip or Brotli for what compresses (JSON, the dashboard's code and styles), when the client asks for it.
+/// Pictures, videos, archives and live events are sent as they are: already compressed, or read in ranges, or
+/// streamed.
+fn compression() -> tower_http::compression::CompressionLayer<impl tower_http::compression::Predicate> {
+    use tower_http::compression::predicate::{NotForContentType, Predicate};
+    let predicate = tower_http::compression::DefaultPredicate::new()
+        .and(NotForContentType::const_new("video/"))
+        .and(NotForContentType::const_new("application/vnd.android.package-archive"))
+        .and(NotForContentType::const_new("application/zip"))
+        .and(NotForContentType::const_new("application/octet-stream"));
+    tower_http::compression::CompressionLayer::new().compress_when(predicate)
+}
+
+/// A request whose handler panicked gets a 500 with an error in the usual form, and the panic is logged; the
+/// server goes on serving the others.
+fn panicked(error: Box<dyn std::any::Any + Send + 'static>) -> Response {
+    let detail = error.downcast_ref::<String>().map(String::as_str)
+        .or_else(|| error.downcast_ref::<&str>().copied())
+        .unwrap_or("unknown");
+    log::error!("A request handler panicked: {detail}");
+    Failure(StatusCode::INTERNAL_SERVER_ERROR, "Internal error: the server logged it".into()).into_response()
 }
 
 /// Headers sent with every response.
@@ -213,6 +239,12 @@ pub(crate) async fn security_headers(mut response: Response) -> Response {
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_FRAME_OPTIONS, "DENY"),
+        // No camera, microphone, location or payment for the dashboard or anything it might load.
+        (HeaderName::from_static("permissions-policy"),
+         "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"),
+        // Another site's window cannot keep a handle on the dashboard's, nor embed its pictures.
+        (HeaderName::from_static("cross-origin-opener-policy"), "same-origin"),
+        (HeaderName::from_static("cross-origin-resource-policy"), "same-origin"),
         // The dashboard loads only its own files; WebAssembly needs 'wasm-unsafe-eval', and the loader trunk
         // writes into index.html is an inline module script.
         (header::CONTENT_SECURITY_POLICY,
@@ -490,5 +522,16 @@ mod tests {
                         "inbox/a.jpg", ""] {
             assert!(library_media(library, refused).is_none(), "{refused}");
         }
+    }
+}
+
+#[cfg(test)]
+mod panic_tests {
+    #[test]
+    fn a_panic_becomes_a_500_with_an_error() {
+        let response = super::panicked(Box::new("boom"));
+        assert_eq!(response.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        let response = super::panicked(Box::new(String::from("boom")));
+        assert_eq!(response.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

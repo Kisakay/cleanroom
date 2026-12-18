@@ -137,3 +137,29 @@ async fn map_tiles_come_through_the_server_and_are_kept() {
     assert_eq!(send(&router, "GET", "/api/v1/tiles/3/1/1", Some(&token), None).await.0, StatusCode::BAD_GATEWAY);
     assert_eq!(send(&router, "GET", "/api/v1/tiles/3/4/2", Some(&token), None).await.0, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn answers_are_compressed_when_asked_and_carry_the_security_headers() {
+    let env = Env::new();
+    let (state, router) = app(&env.library).await;
+    let token = owner_token(&router, &state).await;
+    let get = |path: &str, encoding: Option<&str>| {
+        let mut request = Request::builder().uri(path).header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if let Some(encoding) = encoding {
+            request = request.header(header::ACCEPT_ENCODING, encoding);
+        }
+        router.clone().oneshot(request.body(Body::empty()).unwrap())
+    };
+    let response = get("/api/v1/media?limit=100", Some("gzip")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers().get(header::CONTENT_ENCODING).unwrap(), "gzip");
+    for name in ["permissions-policy", "cross-origin-opener-policy", "cross-origin-resource-policy",
+                 "content-security-policy", "x-content-type-options"] {
+        assert!(response.headers().contains_key(name), "{name}");
+    }
+    // Without Accept-Encoding: plain JSON.
+    let plain = get("/api/v1/media?limit=100", None).await.unwrap();
+    assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
+    let body = plain.into_body().collect().await.unwrap().to_bytes();
+    assert!(serde_json::from_slice::<serde_json::Value>(&body).is_ok());
+}
