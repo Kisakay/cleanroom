@@ -28,6 +28,10 @@ object Connection {
     /** False while the server cannot be reached. */
     val reachable: StateFlow<Boolean> = _reachable
 
+    private val _certificateChanged = MutableStateFlow(false)
+    /** True when the server shows another certificate than the one paired: refused, and said loudly. */
+    val certificateChanged: StateFlow<Boolean> = _certificateChanged
+
     private val _generation = MutableStateFlow(0)
     /** Moves on each time the server is back: what failed may be tried again. */
     val generation: StateFlow<Int> = _generation
@@ -48,9 +52,10 @@ object Connection {
         })
     }
 
-    /** A request could not reach the server. */
-    fun lost() {
+    /** A request could not reach the server (`error` says why, when known). */
+    fun lost(error: Throwable? = null) {
         if (Account.current == null) return
+        if (error != null && certificateChanged(error)) _certificateChanged.value = true
         _reachable.value = false
         if (probing?.isActive != true) probing = scope.launch { probe() }
     }
@@ -69,8 +74,9 @@ object Connection {
     private suspend fun probe() {
         var wait = 5_000L
         while (true) {
-            val answered = runCatching { unwrap(Native.call("GET", "/api/v1/health", "")) }.isSuccess
-            if (answered) {
+            val answer = runCatching { unwrap(Native.call("GET", "/api/v1/health", "")) }
+            _certificateChanged.value = answer.exceptionOrNull()?.let(::certificateChanged) == true
+            if (answer.isSuccess) {
                 if (!_reachable.value) back()
                 return
             }
@@ -87,6 +93,9 @@ object Connection {
         BackupWorker.resume(app)
     }
 }
+
+/** True when the connection was refused because the server's certificate is not the one paired. */
+fun certificateChanged(e: Throwable): Boolean = e.message?.contains("certificate changed") == true
 
 /** True when an error means the server could not be reached (rather than refused). */
 fun unreachable(e: Throwable): Boolean =

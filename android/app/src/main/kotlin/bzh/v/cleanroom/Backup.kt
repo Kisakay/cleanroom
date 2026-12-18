@@ -133,6 +133,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 Log.w("Cleanroom", "Backup of ${item.uri} failed", e)
                 if (e is ServerError && e.message?.contains("cannot reach") == true) {
                     remember(applicationContext, lastError)
+                    BackupNotice.failed(applicationContext, lastError)
                     return Result.retry()
                 }
             }
@@ -142,6 +143,8 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         // Watching for new photos: arm the next watch, after this run (APPEND: replacing would cancel this run).
         if (inputData.getBoolean(WATCHING, false)) watch(applicationContext, ExistingWorkPolicy.APPEND_OR_REPLACE)
         remember(applicationContext, if (failed > 0) "$failed failed. Last: $lastError" else null)
+        if (failed > 0) BackupNotice.failed(applicationContext, "$failed failed. Last: $lastError")
+        else BackupNotice.succeeded(applicationContext, sent)
         return if (failed > 0) Result.retry() else Result.success(workDataOf("sent" to sent))
     }
 

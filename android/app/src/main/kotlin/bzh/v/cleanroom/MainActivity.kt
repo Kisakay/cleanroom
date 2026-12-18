@@ -42,7 +42,36 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        AppLock.protect(this)
         setContent { CleanroomTheme { Root() } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        AppLock.onStart(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        AppLock.onStop()
+    }
+}
+
+@Composable
+private fun LockScreen() {
+    val activity = androidx.compose.ui.platform.LocalContext.current as android.app.Activity
+    var problem by remember { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(Unit) { AppLock.unlock(activity) { problem = it } }
+    androidx.compose.foundation.layout.Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+    ) {
+        Text("Cleanroom is locked", style = MaterialTheme.typography.headlineSmall)
+        problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        androidx.compose.material3.Button(onClick = { problem = null; AppLock.unlock(activity) { problem = it } }) {
+            Text("Unlock")
+        }
     }
 }
 
@@ -70,6 +99,11 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 
 @Composable
 private fun Root() {
+    val locked by AppLock.locked.collectAsState()
+    if (locked) {
+        LockScreen()
+        return
+    }
     var account by remember { mutableStateOf(Account.current) }
     val paired = account
     if (paired == null) {
@@ -89,6 +123,7 @@ private fun Root() {
         }
     }
     val reachable by Connection.reachable.collectAsState()
+    val certificateChanged by Connection.certificateChanged.collectAsState()
     Scaffold(topBar = {
         if (!reachable) {
             Surface(color = MaterialTheme.colorScheme.errorContainer) {
@@ -96,9 +131,15 @@ private fun Root() {
                     Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                 ) {
-                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Text("  Reconnecting to your server…", style = MaterialTheme.typography.bodyMedium,
-                         color = MaterialTheme.colorScheme.onErrorContainer)
+                    if (certificateChanged) {
+                        Text("Your server's certificate has changed, so the app refuses to connect. If you did not " +
+                             "change it, someone may be intercepting the connection. If you did, pair again from More.",
+                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
+                    } else {
+                        androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("  Reconnecting to your server…", style = MaterialTheme.typography.bodyMedium,
+                             color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
                 }
             }
         }

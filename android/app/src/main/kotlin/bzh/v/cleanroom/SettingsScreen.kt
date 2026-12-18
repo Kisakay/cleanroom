@@ -86,6 +86,31 @@ fun SettingsScreen(modifier: Modifier, account: JSONObject, onSignedOut: () -> U
             }) { Text("Update the app") }
             updating?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
+        Text("Security", style = MaterialTheme.typography.titleMedium)
+        val activity = context as android.app.Activity
+        var lock by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(AppLock.enabled(context)) }
+        androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("Lock the app with your fingerprint or PIN", Modifier.weight(1f))
+            androidx.compose.material3.Switch(checked = lock, enabled = lock || AppLock.available(context), onCheckedChange = {
+                lock = it
+                AppLock.setEnabled(activity, it)
+            })
+        }
+        Text(if (AppLock.available(context)) "Also hides the app's content from recent apps and screenshots."
+             else "Set a screen lock on the phone to use this.", style = MaterialTheme.typography.bodySmall)
+        var crash by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(Crashes.last(context)) }
+        crash?.let { report ->
+            Text("The app crashed", style = MaterialTheme.typography.titleMedium)
+            Text(report.lineSequence().take(4).joinToString("\n"), style = MaterialTheme.typography.bodySmall,
+                 fontFamily = FontFamily.Monospace)
+            androidx.compose.foundation.layout.Row {
+                androidx.compose.material3.TextButton(onClick = {
+                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Cleanroom crash", report))
+                }) { Text("Copy the report") }
+                androidx.compose.material3.TextButton(onClick = { Crashes.dismiss(context); crash = null }) { Text("Dismiss") }
+            }
+        }
         Text("Server", style = MaterialTheme.typography.titleMedium)
         Text(account.text("url"))
         Text("Signed in as ${account.text("username")}")
@@ -98,6 +123,7 @@ fun SettingsScreen(modifier: Modifier, account: JSONObject, onSignedOut: () -> U
              style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = {
             runCatching { unwrap(Native.signOut()) }
+            Images.clear()
             BackupWorker.automatic(context, false)
             context.getSharedPreferences("backup", Context.MODE_PRIVATE).edit().clear().apply()
             onSignedOut()

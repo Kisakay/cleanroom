@@ -55,7 +55,7 @@ object Api {
         try {
             call().also { Connection.reached() }
         } catch (e: Exception) {
-            if (unreachable(e)) Connection.lost() else Connection.reached()
+            if (unreachable(e)) Connection.lost(e) else Connection.reached()
             throw e
         }
 
