@@ -144,9 +144,18 @@ fn http(tls: Option<rustls::ClientConfig>) -> Result<reqwest::Client> {
     // Always our own TLS configuration (aws-lc-rs, TLS 1.3, ML-KEM), even for plain http:// where it stays unused:
     // reqwest has no crypto provider of its own here.
     let tls = tls.unwrap_or_else(tls::public_roots);
+    // A dead link (VPN down, Wi-Fi left for mobile data) shows within seconds instead of hanging a request: a
+    // bounded connect, TCP keepalives and HTTP/2 pings, and idle connections dropped rather than reused stale.
+    // No overall timeout: uploads and video streams may take long.
     Ok(reqwest::Client::builder()
         .user_agent(concat!("cleanroom/", env!("CARGO_PKG_VERSION")))
         .use_preconfigured_tls(tls)
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .tcp_keepalive(std::time::Duration::from_secs(20))
+        .pool_idle_timeout(std::time::Duration::from_secs(60))
+        .http2_keep_alive_interval(std::time::Duration::from_secs(20))
+        .http2_keep_alive_timeout(std::time::Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
         .build()?)
 }
 

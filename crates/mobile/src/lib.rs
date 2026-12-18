@@ -117,6 +117,17 @@ fn pair(url: &str, fingerprint: &str, username: &str, password: &str, totp: &str
     Ok(account_json(&remote))
 }
 
+/// After a change of network: a new client, so that no request waits on a connection of the network just left.
+/// The session is kept (the server still knows it).
+fn reset() -> Result<Value> {
+    let mut state = state().lock().unwrap();
+    if let Some(client) = &state.client {
+        let fresh = Client::new(REMOTE, client.remote().clone(), keys(&state.dir))?;
+        state.client = Some(Arc::new(fresh));
+    }
+    Ok(Value::Null)
+}
+
 fn sign_out() -> Result<Value> {
     let mut state = state().lock().unwrap();
     if let Some(client) = state.client.take() {
@@ -336,6 +347,11 @@ pub extern "system" fn Java_bzh_v_cleanroom_Native_pair(mut env: JNIEnv, _: JCla
         let (password, totp, device) = (text(env, &password), text(env, &totp), text(env, &device));
         pair(&url, &fingerprint, &username, &password, &totp, &device)
     })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_bzh_v_cleanroom_Native_reset(mut env: JNIEnv, _: JClass) -> jstring {
+    guarded(&mut env, |_| reset())
 }
 
 #[no_mangle]
