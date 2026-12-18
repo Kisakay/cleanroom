@@ -435,9 +435,8 @@ pub(crate) async fn serve_thumbnail(state: &AppState, path: &str) -> Result<Resp
         return Err(Failure(StatusCode::NOT_FOUND, "Media not found".into()));
     }
     let library = state.library.clone();
-    let file = tokio::task::spawn_blocking(move || cleanroom_core::thumbnails::thumbnail_file(&library, &source))
-        .await
-        .map_err(|error| anyhow!("thumbnail task: {error}"))?
+    let file = media::decode(move || cleanroom_core::thumbnails::thumbnail_file(&library, &source))
+        .await?
         .ok_or_else(|| Failure(StatusCode::UNPROCESSABLE_ENTITY, "No preview available for this file".into()))?;
     let bytes = tokio::fs::read(&file).await.map_err(anyhow::Error::from)?;
     Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=86400")], bytes)

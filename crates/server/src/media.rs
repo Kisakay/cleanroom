@@ -27,6 +27,23 @@ pub struct PathQuery {
     blur: Option<String>,
 }
 
+/// Pictures decoded at once: a full-size photo takes a few hundred MB while it is decoded, and a phone scrolling
+/// fast asks for hundreds of thumbnails. A request given up while it waits here (the phone scrolled on) is
+/// dropped before any decoding.
+fn decoding() -> &'static tokio::sync::Semaphore {
+    static DECODING: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    DECODING.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        tokio::sync::Semaphore::new(cores.clamp(2, 4))
+    })
+}
+
+/// Runs picture work (decoding, resizing, encoding) off the async threads, a few at a time.
+pub(crate) async fn decode<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Failure> {
+    let _permit = decoding().acquire().await.map_err(|e| anyhow!("{e}"))?;
+    Ok(tokio::task::spawn_blocking(work).await.map_err(|e| anyhow!("picture task: {e}"))?)
+}
+
 /// Whether a `blur` query value asks for blurring.
 pub(crate) fn wants_blur(value: Option<&str>) -> bool {
     value.is_some_and(|v| !matches!(v, "" | "0" | "false"))
@@ -43,7 +60,7 @@ fn blur_jpeg(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
 pub(crate) async fn blur_response(response: Response) -> Result<Response, Failure> {
     let (parts, body) = response.into_parts();
     let bytes = axum::body::to_bytes(body, 64 * 1024 * 1024).await.map_err(|e| anyhow!("{e}"))?;
-    let blurred = tokio::task::spawn_blocking(move || blur_jpeg(&bytes)).await.map_err(|e| anyhow!("{e}"))??;
+    let blurred = decode(move || blur_jpeg(&bytes)).await??;
     Ok(Response::from_parts(parts, Body::from(blurred)))
 }
 
@@ -88,9 +105,8 @@ pub async fn preview(State(state): State<Arc<AppState>>, caller: Caller, Query(q
     crate::albums::deny_hidden(&state, caller.user_id, &query.path).await?;
     let source = source(&state, &query.path)?;
     let library = state.library.clone();
-    let file = tokio::task::spawn_blocking(move || preview_file(&library, &source))
-        .await
-        .map_err(|e| anyhow!("preview task: {e}"))?
+    let file = decode(move || preview_file(&library, &source))
+        .await?
         .ok_or_else(|| Failure(StatusCode::UNPROCESSABLE_ENTITY, "No preview available for this file".into()))?;
     let bytes = tokio::fs::read(&file).await.map_err(anyhow::Error::from)?;
     let response = ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=86400")], bytes)
@@ -143,4 +159,28 @@ pub async fn update(State(state): State<Arc<AppState>>, caller: Caller, Json(req
         return Err(Failure(StatusCode::NOT_FOUND, "Media not found".into()));
     }
     Ok(Json(item(&state, &request.path).await?))
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn only_a_few_pictures_are_decoded_at_once() {
+        let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let tasks: Vec<_> = (0..40).map(|_| {
+            let (running, most) = (running.clone(), most.clone());
+            tokio::spawn(super::decode(move || {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                running.fetch_sub(1, Ordering::SeqCst);
+            }))
+        }).collect();
+        for task in tasks {
+            assert!(task.await.unwrap().is_ok());
+        }
+        assert!((1..=4).contains(&most.load(Ordering::SeqCst)), "{}", most.load(Ordering::SeqCst));
+    }
 }
