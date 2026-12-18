@@ -1,6 +1,8 @@
 //! The plaintext view of a vault, as a FUSE file system. Plaintext only exists in the requests and replies that
 //! go through the kernel, and in the kernel's page cache: never in a file.
 
+use crate::lease::Lease;
+use crate::manifest::Manifest;
 use crate::{names, new_diriv, read_diriv, Vault};
 use fuser::{
     AccessFlags, BackgroundSession, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation,
@@ -13,7 +15,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -55,10 +57,14 @@ pub struct VaultFs {
     /// Readers share, writers are alone: a block is never read while it is being rewritten.
     locks: Mutex<HashMap<u64, Arc<RwLock<()>>>>,
     ivs: Mutex<HashMap<PathBuf, [u8; 16]>>,
+    /// What each file should be: checked on open, kept up to date on every change.
+    manifest: Arc<Manifest>,
+    /// Set when another machine took the vault's lease: the mount is then read-only.
+    lost: Arc<AtomicBool>,
 }
 
 impl VaultFs {
-    pub fn new(vault: Arc<Vault>) -> VaultFs {
+    pub fn new(vault: Arc<Vault>, manifest: Arc<Manifest>, lost: Arc<AtomicBool>) -> VaultFs {
         let root = vault.data();
         let inodes = Inodes {
             paths: HashMap::from([(INodeNo::ROOT.0, root.clone())]),
@@ -72,7 +78,14 @@ impl VaultFs {
             next_handle: AtomicU64::new(1),
             locks: Mutex::new(HashMap::new()),
             ivs: Mutex::new(HashMap::new()),
+            manifest,
+            lost,
         }
+    }
+
+    /// Changes are refused once another machine holds the vault.
+    fn writable(&self) -> Reply<()> {
+        if self.lost.load(Ordering::SeqCst) { Err(Errno::EROFS) } else { Ok(()) }
     }
 
     fn path(&self, ino: INodeNo) -> Reply<PathBuf> {
@@ -260,6 +273,7 @@ impl Filesystem for VaultFs {
                 io(fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o7777)))?;
             }
             if let Some(size) = size {
+                self.writable()?;
                 let lock = self.lock(ino.0);
                 let _guard = lock.write().unwrap();
                 let opened;
@@ -270,7 +284,10 @@ impl Filesystem for VaultFs {
                         &opened
                     }
                 };
-                vault(self.vault.content(file).truncate(size))?;
+                let content = self.vault.content(file);
+                let old = vault(content.len())?;
+                let sealed = vault(content.truncate(size))?;
+                vault(self.manifest.changed(&path, &content, old, size, &sealed))?;
             }
             if atime.is_some() || mtime.is_some() {
                 let mut times = fs::FileTimes::new();
@@ -293,6 +310,7 @@ impl Filesystem for VaultFs {
     fn mkdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, _owner: fuser::Owner,
              reply: ReplyEntry) {
         let result = (|| {
+            self.writable()?;
             let child = self.child(parent, name)?;
             if fs::symlink_metadata(&child.stored).is_ok() {
                 return Err(Errno::EEXIST);
@@ -320,8 +338,10 @@ impl Filesystem for VaultFs {
             if meta.is_dir() {
                 return Err(Errno::EISDIR);
             }
+            self.writable()?;
             io(fs::remove_file(&child.stored))?;
             Self::remove_long_name(&child);
+            self.manifest.removed(&child.stored);
             self.forget_path(&child.stored);
             Ok(())
         })();
@@ -340,6 +360,7 @@ impl Filesystem for VaultFs {
             if !Self::is_empty_dir(&child.stored)? {
                 return Err(Errno::ENOTEMPTY);
             }
+            self.writable()?;
             let _ = fs::remove_file(child.stored.join(names::DIRIV));
             io(fs::remove_dir(&child.stored))?;
             Self::remove_long_name(&child);
@@ -358,6 +379,7 @@ impl Filesystem for VaultFs {
             if flags.contains(RenameFlags::RENAME_EXCHANGE) || flags.contains(RenameFlags::RENAME_WHITEOUT) {
                 return Err(Errno::EINVAL);
             }
+            self.writable()?;
             let from = self.child(parent, name)?;
             let to = self.child(newparent, newname)?;
             let source = io(fs::symlink_metadata(&from.stored))?;
@@ -382,6 +404,7 @@ impl Filesystem for VaultFs {
             if from.long.as_ref().map(|l| &l.0) != to.long.as_ref().map(|l| &l.0) {
                 Self::remove_long_name(&from);
             }
+            self.manifest.renamed(&from.stored, &to.stored);
             self.moved(&from.stored, &to.stored);
             Ok(())
         })();
@@ -396,7 +419,16 @@ impl Filesystem for VaultFs {
             let path = self.path(ino)?;
             // Writing a block means reading the rest of it, so writers also read.
             let write = flags.acc_mode() != OpenAccMode::O_RDONLY;
+            if write {
+                self.writable()?;
+            }
             let file = io(OpenOptions::new().read(true).write(write).open(&path))?;
+            // A file that is not what the vault last wrote (swapped, cut, rolled back) is not opened.
+            {
+                let lock = self.lock(ino.0);
+                let _guard = lock.read().unwrap();
+                vault(self.manifest.check(&path, &self.vault.content(&file)))?;
+            }
             Ok(self.add_handle(file, ino.0))
         })();
         match result {
@@ -409,6 +441,7 @@ impl Filesystem for VaultFs {
     fn create(&self, _req: &Request, parent: INodeNo, name: &OsStr, mode: u32, umask: u32, _flags: i32,
               _kill_suid_gid: bool, _owner: fuser::Owner, reply: ReplyCreate) {
         let result = (|| {
+            self.writable()?;
             let child = self.child(parent, name)?;
             Self::write_long_name(&child)?;
             let file = io(OpenOptions::new()
@@ -417,6 +450,7 @@ impl Filesystem for VaultFs {
                 .create_new(true)
                 .mode(mode & !umask & 0o7777)
                 .open(&child.stored))?;
+            self.manifest.created(&child.stored);
             let ino = self.ino(&child.stored);
             let attr = self.attr(ino, &child.stored)?;
             Ok((attr, self.add_handle(file, ino)))
@@ -433,7 +467,12 @@ impl Filesystem for VaultFs {
             let handle = self.handle(fh)?;
             let lock = self.lock(handle.ino);
             let _guard = lock.read().unwrap();
-            vault(self.vault.content(&handle.file).read(offset, size as usize))
+            let content = self.vault.content(&handle.file);
+            // A tracked file's blocks must be the versions last written, even mid-session.
+            match self.manifest.tracked(&self.path(INodeNo(handle.ino))?) {
+                Some(nonces) => vault(content.read_expecting(offset, size as usize, Some(&nonces.read().unwrap()))),
+                None => vault(content.read(offset, size as usize)),
+            }
         })();
         match result {
             Ok(mut data) => {
@@ -448,10 +487,15 @@ impl Filesystem for VaultFs {
     fn write(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, offset: u64, data: &[u8], _write_flags: WriteFlags,
              _flags: OpenFlags, _lock_owner: Option<LockOwner>, reply: ReplyWrite) {
         let result = (|| {
+            self.writable()?;
             let handle = self.handle(fh)?;
             let lock = self.lock(handle.ino);
             let _guard = lock.write().unwrap();
-            vault(self.vault.content(&handle.file).write(offset, data))
+            let content = self.vault.content(&handle.file);
+            let old = vault(content.len())?;
+            let sealed = vault(content.write(offset, data))?;
+            let size = old.max(offset + data.len() as u64);
+            vault(self.manifest.changed(&self.path(INodeNo(handle.ino))?, &content, old, size, &sealed))
         })();
         match result {
             Ok(()) => reply.written(data.len() as u32),
@@ -539,6 +583,11 @@ pub struct Mounted {
     session: Option<BackgroundSession>,
     vault: Arc<Vault>,
     mountpoint: PathBuf,
+    manifest: Arc<Manifest>,
+    lease: Option<Lease>,
+    lost: Arc<AtomicBool>,
+    /// Stops the thread that saves the manifest every few seconds.
+    saver: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
 }
 
 impl Mounted {
@@ -548,6 +597,22 @@ impl Mounted {
 
     pub fn vault(&self) -> &Vault {
         &self.vault
+    }
+
+    /// After the session ended: the last save of the manifest, marked clean, then the lease is given back.
+    fn finish(&mut self) -> std::io::Result<()> {
+        if let Some((stop, thread)) = self.saver.take() {
+            stop.store(true, Ordering::SeqCst);
+            let _ = thread.join();
+        }
+        let Some(lease) = self.lease.take() else { return Ok(()) };
+        let saved = if self.lost.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            self.manifest.save(true).map_err(|e| std::io::Error::other(e.to_string()))
+        };
+        drop(lease);
+        saved
     }
 
     /// Moves the files sealed while the vault was locked into the library. A sealed file that does not open with
@@ -610,14 +675,19 @@ impl Mounted {
                 .arg(&self.mountpoint)
                 .stderr(std::process::Stdio::null())
                 .status();
-            match status {
+            let ended = match status {
                 // Unmounted: the session ends by itself.
-                Ok(status) if status.success() => return session.join(),
+                Ok(status) if status.success() => session.join(),
                 // No fusermount3 to run: let fuser do it.
-                Err(_) => return session.umount_and_join(),
-                Ok(_) if std::time::Instant::now() >= deadline => return session.umount_and_join(),
-                Ok(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
-            }
+                Err(_) => session.umount_and_join(),
+                Ok(_) if std::time::Instant::now() >= deadline => session.umount_and_join(),
+                Ok(_) => {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    continue;
+                }
+            };
+            let finished = self.finish();
+            return ended.and(finished);
         }
     }
 }
@@ -627,6 +697,7 @@ impl Drop for Mounted {
         if let Some(session) = self.session.take() {
             let _ = session.umount_and_join();
         }
+        let _ = self.finish();
     }
 }
 
@@ -634,6 +705,10 @@ impl Drop for Mounted {
 pub fn mount(vault: Vault, mountpoint: &Path) -> crate::Result<Mounted> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(mountpoint)?;
     fs::set_permissions(mountpoint, fs::Permissions::from_mode(0o700))?;
+    // One machine at a time, then the manifest (which refuses a rolled-back vault).
+    let lease = Lease::acquire(vault.root())?;
+    let lost = lease.lost();
+    let manifest = Arc::new(Manifest::open(&vault)?);
     let vault = Arc::new(vault);
     let mut config = Config::default();
     config.mount_options = vec![
@@ -647,6 +722,48 @@ pub fn mount(vault: Vault, mountpoint: &Path) -> crate::Result<Mounted> {
     ];
     config.acl = SessionACL::Owner;
     config.n_threads = Some(4);
-    let session = fuser::spawn_mount(VaultFs::new(vault.clone()), mountpoint, &config)?;
-    Ok(Mounted { session: Some(session), vault, mountpoint: mountpoint.to_path_buf() })
+    let session = fuser::spawn_mount(VaultFs::new(vault.clone(), manifest.clone(), lost.clone()), mountpoint, &config)?;
+    // The manifest is saved every few seconds while something changes, and once more, clean, on unmount.
+    let stop = Arc::new(AtomicBool::new(false));
+    let saver = {
+        let (stop, manifest, lost) = (stop.clone(), manifest.clone(), lost.clone());
+        std::thread::spawn(move || {
+            let mut checked = false;
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(250));
+                if !checked {
+                    // Reported early, from one `stat` per file; opening these files would refuse them.
+                    for key in manifest.missing_or_resized() {
+                        eprintln!("cleanroom vault: {key} is missing or not the size the vault last wrote");
+                    }
+                    checked = true;
+                }
+                if manifest.dirty() && !lost.load(Ordering::SeqCst) && saved_long_ago() {
+                    if let Err(e) = manifest.save(false) {
+                        eprintln!("cleanroom vault: could not save the manifest: {e}");
+                    }
+                }
+            }
+        })
+    };
+    Ok(Mounted {
+        session: Some(session),
+        vault,
+        mountpoint: mountpoint.to_path_buf(),
+        manifest,
+        lease: Some(lease),
+        lost,
+        saver: Some((stop, saver)),
+    })
+}
+
+/// True at most once every 5 seconds, for the manifest saver.
+fn saved_long_ago() -> bool {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    if last.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+        return false;
+    }
+    *last = Some(std::time::Instant::now());
+    true
 }

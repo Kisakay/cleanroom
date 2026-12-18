@@ -5,6 +5,8 @@ pub mod daemon;
 pub mod mount;
 pub mod inbox;
 pub mod keys;
+pub mod lease;
+pub mod manifest;
 pub mod names;
 
 use keys::{Cost, Header, Secrets, Slot, Words};
@@ -163,6 +165,15 @@ impl Vault {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The vault's random id, from its header.
+    pub fn volume_id(&self) -> Result<[u8; 16]> {
+        self.header.id()
+    }
+
+    pub(crate) fn manifest_key(&self) -> &[u8; 32] {
+        &self.secrets.manifest
     }
 
     pub fn data(&self) -> PathBuf {

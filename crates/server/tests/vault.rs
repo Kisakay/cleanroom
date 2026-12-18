@@ -93,6 +93,8 @@ fn a_vault_library_starts_sealed_and_is_served_once_unlocked() {
         Command::new(env!("CARGO_BIN_EXE_cleanroomd"))
             .args(["--vault", root.to_str().unwrap(), "--bind", &format!("127.0.0.1:{port}")])
             .env("XDG_RUNTIME_DIR", &runtime)
+            .env("CLEANROOM_VAULT_ANCHORS", dir.path().join("anchors"))
+            .env("CLEANROOM_VAULT_LEASE_SETTLE_MS", "50")
             .env("CLEANROOM_MODELS_DIR", dir.path().join("models"))
             .stdout(std::fs::File::create(&console).unwrap())
             .stderr(Stdio::null())

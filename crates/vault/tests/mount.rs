@@ -7,7 +7,21 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+/// Anchors in a folder of the test's own (not the user's ~/.local/state), and a short lease settle.
+fn test_environment() {
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| {
+        let anchors = std::env::temp_dir().join(format!("cleanroom-vault-anchors-{}", std::process::id()));
+        // SAFETY: set once, before the vault reads them, in tests that do not read them concurrently.
+        unsafe {
+            std::env::set_var("CLEANROOM_VAULT_ANCHORS", anchors);
+            std::env::set_var("CLEANROOM_VAULT_LEASE_SETTLE_MS", "50");
+        }
+    });
+}
+
 fn fuse() -> bool {
+    test_environment();
     let available = Path::new("/dev/fuse").exists()
         && std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("fusermount3").exists()));
     if !available {

@@ -66,16 +66,26 @@ pub struct Secrets {
     pub(crate) names: [u8; 64],
     pub(crate) header: [u8; 64],
     pub(crate) kem_seed: [u8; 32],
+    /// Encrypts and authenticates the manifest (PROTOCOL.md, "Manifest").
+    pub(crate) manifest: [u8; 32],
 }
 
 impl Secrets {
     pub(crate) fn derive(volume_id: &[u8; 16], volume: &[u8; 32]) -> Box<Secrets> {
         let hk = Hkdf::<Sha512>::new(Some(volume_id), volume);
-        let mut s = Box::new(Secrets { volume: *volume, content: [0; 32], names: [0; 64], header: [0; 64], kem_seed: [0; 32] });
+        let mut s = Box::new(Secrets {
+            volume: *volume,
+            content: [0; 32],
+            names: [0; 64],
+            header: [0; 64],
+            kem_seed: [0; 32],
+            manifest: [0; 32],
+        });
         hk.expand(b"content", &mut s.content).expect("valid length");
         hk.expand(b"names", &mut s.names).expect("valid length");
         hk.expand(b"header mac", &mut s.header).expect("valid length");
         hk.expand(b"x-wing seed", &mut s.kem_seed).expect("valid length");
+        hk.expand(b"manifest", &mut s.manifest).expect("valid length");
         s
     }
 

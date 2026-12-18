@@ -42,6 +42,7 @@ HKDF-SHA-512(salt = volume_id, IKM = VK):
   "names"       → K_names   (64)   AES-256-SIV key
   "header mac"  → K_header  (64)   HMAC-SHA-512 key
   "x-wing seed" → S_kem     (32)   X-Wing decapsulation key; its public key (1216 bytes) is in the header
+  "manifest"    → K_manifest (32)  XChaCha20-Poly1305 key of the manifest
 ```
 
 The words are the master key: they unlock the vault on their own, and they are shown once, when the vault is
@@ -59,6 +60,8 @@ passphrase loses nothing as long as the words are kept. Changing slots never re-
     cr.long.<hash>       a name too long for the file system ...
     cr.long.<hash>.name  ... and its full encrypted name
   inbox/<id>.sealed      files imported while locked
+  manifest.cleanroom     what every file should be (below)
+  lease.json             which machine has the vault mounted (below), while it is mounted
 ```
 
 ### Header
@@ -110,6 +113,50 @@ K_file = HKDF-SHA-512(salt = X-Wing ciphertext, IKM = shared secret, info = "cle
 K_content. On the next unlock, each sealed file is decrypted into the library (through the mount, so re-encrypted
 under K_content) and removed.
 
+### Manifest
+
+The storage may belong to someone else (a NAS, a network share). Block authentication alone does not stop it from
+serving a file swapped for another, cut at a block boundary, added, or rolled back to an older version of itself.
+The manifest lists, for every file under `data/` (by stored path), its random id and plaintext size:
+
+```
+manifest.cleanroom = "CRM1" ‖ nonce (24 random) ‖ XChaCha20-Poly1305(K_manifest, nonce,
+                     AD = "cleanroom-vault-1 manifest" ‖ volume_id, JSON)
+JSON = {"counter": n, "clean": bool, "complete": bool,
+        "files": {"<stored path>": {"id": "<hex>", "size": n, "state": "<hex, tracked files only>"}}}
+```
+
+A file rewritten in place (cut, or a full block sealed again; the catalogue and its WAL, not photos, which are
+written once) becomes **tracked**: `state = SHA-256(id ‖ u64be(block count) ‖ nonce₀ ‖ nonce₁ ‖ …)`. Since every
+write draws a fresh nonce, the nonce list names the exact version of the file. While mounted, the nonce list of a
+tracked file is kept in memory, updated on every write, and every block read must carry the nonce listed for it.
+
+A file is checked when it is first opened in a session: its id and size must match its entry, and a tracked file's
+nonces must sum to its state. A file without an entry is refused once the manifest is `complete` (always, except
+while a manifest is first built for a vault made before manifests). A refused file fails to open (`EIO`) and the
+daemon logs why. Files listed but gone or resized are also reported right after mounting, from one `stat` each.
+
+The manifest is saved (counter + 1) when the vault is mounted (`clean = false`), every 5 seconds while something
+changed, and on unmount (`clean = true`). After each save, the counter is written to this machine's own disk:
+`$XDG_STATE_HOME/cleanroom/vaults/<volume id>` (the **anchor**), which the storage cannot touch. Mounting refuses a
+manifest whose counter is below the anchor, or a missing manifest when an anchor exists: the storage served an older
+state of the whole vault. Restoring an older copy on purpose: `CLEANROOM_VAULT_ACCEPT_ROLLBACK=1` for that mount.
+
+After a session that did not end (`clean = false`: a crash, a power cut), files written after the last save differ
+from the manifest without any attack; differences found in the next session are then recorded and logged, not
+refused, since a crash and a rollback look the same.
+
+### Lease
+
+One machine at a time may mount a vault, even when two machines see the same share; file locks are not reliable
+over NFS or SMB. The holder writes `lease.json` = `{"holder": <random>, "host", "pid", "renewed": <unix seconds>}`,
+waits 2 seconds, and reads it back: if another machine wrote in between, it gives up. It renews the lease every 20
+seconds and removes it on unmount. A lease not renewed for 2 minutes is stale and may be taken over (its holder
+stopped without unmounting). A holder that finds someone else's lease when renewing (it was frozen for longer than
+that) turns its mount read-only (`EROFS`) at once. The lease is not secret and not authenticated: whoever controls
+the storage can always deny service, but two machines never write the same vault together. The clocks of the
+machines are compared, so they should agree within a minute.
+
 ## Processes
 
 The mount is served by a process of its own, which alone holds the keys. A program must not use a FUSE file
@@ -137,10 +184,13 @@ laptop, cloud backup, disposed drive), now or with a quantum computer later. The
 **What they do learn**: the number of files and directories and the shape of the tree; each file's size (the last
 block is not padded); name lengths to within 32 bytes; modification times.
 
-**Integrity**: changing, reordering, or moving a block between files is detected (the read fails). Not detected,
-as in other file-level encrypted file systems: cutting a file at a block boundary, rolling a whole file back to an
-older version of itself, or swapping two whole files. Someone who can write to the disk while you use it can also
-replace the program itself, which no file format defends against.
+**Integrity**: changing, reordering, or moving a block between files is detected (the read fails). With the
+manifest, so are swapping two files, cutting a file at a block boundary, adding a file, rolling back a file that is
+rewritten in place (the catalogue) or any one of its blocks, and rolling back the whole vault. Not detected: rolling
+back a file written once to an older version of itself (it has none), or a change made between the last save of the
+manifest and a crash (see "Manifest"). Removing a file is reported when the vault is mounted, and the file is gone.
+Someone who can write to the disk of the machine that mounts the vault can also replace the program itself, which
+no file format defends against.
 
 **Not protected against**: someone who controls the running machine while the vault is mounted (root, malware in
 your session), and someone who has the 24 words.
@@ -154,6 +204,12 @@ your session), and someone who has the 24 words.
 | The derivation is stable across versions, and matches an independent implementation (the frozen vectors in `tests/derivation.txt` were recomputed with Python's `hmac` and the reference `argon2` tool) | `keys::tests::derivation_is_frozen` |
 | Words and passphrase both open the vault; a wrong one is refused | `tests/vault.rs::both_slots_open_and_wrong_ones_do_not` |
 | A changed header (slot, public key) refuses to unlock | `tests/vault.rs::a_tampered_header_is_refused` |
+| Files swapped, cut at a block boundary, or added on the storage are refused | `tests/integrity.rs::swapped_cut_and_unknown_files_are_refused` |
+| An older version of a file rewritten in place is refused | `tests/integrity.rs::an_older_version_of_a_rewritten_file_is_refused` |
+| An older or missing manifest refuses to mount | `tests/integrity.rs::an_older_or_missing_manifest_is_refused` |
+| A second mount is refused while the lease is held; a stale lease is taken over | `tests/integrity.rs::a_second_mount_is_refused_while_the_first_holds_the_lease`, `a_stale_lease_is_taken_over` |
+| A mount whose lease was taken over turns read-only | `tests/integrity.rs::losing_the_lease_makes_the_mount_read_only` |
+| All of it on a real network share, with timings | `tests/network.rs` (`CLEANROOM_VAULT_NETWORK_DIR=<share>`) |
 | Random reads and writes at any offset match a plaintext model | `tests/content.rs::random_reads_and_writes_match_a_model` |
 | One flipped bit anywhere in a block fails the read | `tests/content.rs::every_flipped_bit_is_caught` |
 | Blocks reordered or moved between files fail | `tests/content.rs::moved_blocks_are_caught` |
