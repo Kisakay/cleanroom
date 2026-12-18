@@ -15,6 +15,10 @@ pub struct Health {
     pub version: String,
     /// "sqlite" or "postgres".
     pub database: String,
+    /// The catalogue's integrity: "ok", or "damaged" when the daily check found a problem (details in the
+    /// server's log). Absent until the first check has run, and from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<String>,
 }
 
 /// Kind of media item.

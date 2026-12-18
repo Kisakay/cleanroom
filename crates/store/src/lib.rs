@@ -108,6 +108,38 @@ impl Store {
         &self.pool
     }
 
+    /// Deletes sessions expired before `now` and audit entries older than `audit_before` (ISO-8601 UTC).
+    /// Returns how many of each went.
+    pub async fn purge_expired(&self, now: &str, audit_before: &str) -> Result<(u64, u64)> {
+        let sessions = sqlx::query("DELETE FROM sessions WHERE expires <= $1").bind(now).execute(self.pool()).await?;
+        let audit = sqlx::query("DELETE FROM audit WHERE at < $1").bind(audit_before).execute(self.pool()).await?;
+        Ok((sessions.rows_affected(), audit.rows_affected()))
+    }
+
+    /// A consistent copy of a SQLite catalogue at `target` (which must not exist), taken while it is in use.
+    /// PostgreSQL has its own tools (pg_dump): nothing is done there.
+    pub async fn snapshot(&self, target: &Path) -> Result<bool> {
+        if self.backend != Backend::Sqlite {
+            return Ok(false);
+        }
+        sqlx::query("VACUUM INTO $1")
+            .bind(target.display().to_string())
+            .execute(self.pool())
+            .await
+            .with_context(|| format!("copying the catalogue to {}", target.display()))?;
+        Ok(true)
+    }
+
+    /// SQLite's quick integrity check: `ok`, or what it found wrong. Always `ok` on PostgreSQL.
+    pub async fn quick_check(&self) -> Result<String> {
+        if self.backend != Backend::Sqlite {
+            return Ok("ok".into());
+        }
+        let rows = sqlx::query("PRAGMA quick_check").fetch_all(self.pool()).await?;
+        let found: Vec<String> = rows.iter().filter_map(|row| row.try_get::<String, _>(0).ok()).collect();
+        Ok(if found.is_empty() { "ok".into() } else { found.join("; ") })
+    }
+
     /// Applies the pending migrations of this backend.
     pub async fn migrate(&self) -> Result<()> {
         let migrator = match self.backend {

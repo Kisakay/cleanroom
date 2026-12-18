@@ -6,6 +6,7 @@
 pub mod ai;
 pub mod albums;
 pub mod apps;
+pub mod housekeeping;
 pub mod tiles;
 pub mod faces;
 pub mod media;
@@ -56,6 +57,8 @@ pub struct AppState {
     pub vault_lock: Option<Arc<tokio::sync::Notify>>,
     /// Folder of the built web dashboard, served at `/` when set.
     pub web_root: Option<PathBuf>,
+    /// Result of the last integrity check of the catalogue (see `housekeeping`): true when sound.
+    pub(crate) catalogue_sound: Mutex<Option<bool>>,
     /// One-time code required to create the owner account, shown in the server console while no account exists:
     /// on a network, the first person to reach the server must not become its owner.
     setup_code: Mutex<Option<String>>,
@@ -112,6 +115,7 @@ pub async fn open_with_models(library: &Path, database_url: Option<&str>, models
         unlocks: Default::default(),
         vault_lock: None,
         web_root: None,
+        catalogue_sound: Mutex::new(None),
         setup_code: Mutex::new(setup_code),
     })
 }
@@ -224,7 +228,9 @@ pub(crate) async fn security_headers(mut response: Response) -> Response {
 pub async fn serve(state: AppState, bind: SocketAddr, tls: Option<tls::Tls>,
                    shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
     let library = state.library.display().to_string();
-    serve_router(router(Arc::new(state)), &library, bind, tls, shutdown).await
+    let state = Arc::new(state);
+    housekeeping::start(state.clone());
+    serve_router(router(state), &library, bind, tls, shutdown).await
 }
 
 /// Like [`serve`], also serving HTTPS on a second address (for example a VPN's, while `bind` stays a loopback
@@ -232,7 +238,9 @@ pub async fn serve(state: AppState, bind: SocketAddr, tls: Option<tls::Tls>,
 pub async fn serve_also(state: AppState, bind: SocketAddr, tls: Option<tls::Tls>, extra: Option<(SocketAddr, tls::Tls)>,
                         shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
     let library = state.library.display().to_string();
-    serve_router_also(router(Arc::new(state)), &library, bind, tls, extra, shutdown).await
+    let state = Arc::new(state);
+    housekeeping::start(state.clone());
+    serve_router_also(router(state), &library, bind, tls, extra, shutdown).await
 }
 
 /// Like [`serve_router`], also serving HTTPS on `extra`. That address may not exist yet (a VPN not up when the
@@ -344,6 +352,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Health> {
         status: "ok".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         database: state.store.backend().as_str().into(),
+        catalogue: state.catalogue_sound.lock().unwrap().map(|sound| if sound { "ok" } else { "damaged" }.into()),
     })
 }
 
