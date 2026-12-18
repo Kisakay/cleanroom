@@ -10,6 +10,8 @@
     <!-- Without it Android removes the GPS position from the photos the app reads, and the map stays empty. -->
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The app lock asks for the fingerprint, face or PIN (Security.kt). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- A long backup runs as a foreground service (BackupNotice.kt). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />

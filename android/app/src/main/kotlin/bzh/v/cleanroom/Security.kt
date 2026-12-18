@@ -45,7 +45,10 @@ object AppLock {
     }
 
     /** Asks for the fingerprint, face or PIN; unlocks on success. */
-    fun unlock(activity: Activity, onError: (String) -> Unit) {
+    fun unlock(activity: Activity, onError: (String) -> Unit) = runCatching { prompt(activity, onError) }
+        .onFailure { onError(it.message ?: "The phone cannot ask for your fingerprint or PIN") }
+
+    private fun prompt(activity: Activity, onError: (String) -> Unit) {
         val prompt = BiometricPrompt.Builder(activity)
             .setTitle("Unlock Cleanroom")
             .setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL)
@@ -63,9 +66,9 @@ object AppLock {
     }
 
     /** True when the phone has a fingerprint, face or screen lock the app can ask for. */
-    fun available(context: Context): Boolean {
+    fun available(context: Context): Boolean = runCatching {
         val manager = context.getSystemService(android.hardware.biometrics.BiometricManager::class.java)
-        return manager.canAuthenticate(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL) ==
+        manager.canAuthenticate(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL) ==
             android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS
-    }
+    }.getOrDefault(false)
 }
