@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import android.provider.MediaStore
 import android.util.Log
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -107,12 +108,18 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         var sent = 0
         var failed = 0
         var lastError: String? = null
+        // Something to send: run as a foreground service with a notice, so Android does not stop a long backup
+        // (videos) after ten minutes.
+        val toSend = items.count { db.get(it.key)?.second != "stored" }
+        if (toSend > 0) foreground(0, toSend)
+        var handled = 0
         for ((index, item) in items.withIndex()) {
             if (isStopped) break
             setProgress(workDataOf("done" to index, "total" to items.size, "sent" to sent))
             try {
                 val known = db.get(item.key)
                 if (known?.second == "stored") continue
+                if (++handled % 5 == 0) foreground(handled, toSend)
                 val sha = known?.first ?: hash(item) ?: continue
                 var state = unwrap(Native.uploadState(sha)) as String
                 if (state == "missing") {
@@ -136,6 +143,13 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         if (inputData.getBoolean(WATCHING, false)) watch(applicationContext, ExistingWorkPolicy.APPEND_OR_REPLACE)
         remember(applicationContext, if (failed > 0) "$failed failed. Last: $lastError" else null)
         return if (failed > 0) Result.retry() else Result.success(workDataOf("sent" to sent))
+    }
+
+    private suspend fun foreground(done: Int, total: Int) {
+        // Refused when Android started this run while the app was in the background (Android 12+): the backup
+        // then goes on as ordinary background work.
+        runCatching { setForeground(BackupNotice.info(applicationContext, done, total)) }
+            .onFailure { Log.i("Cleanroom", "Backing up without a foreground notice: ${it.message}") }
     }
 
     /** Files just sent are `pending` until the server's import files them: asks again for up to five minutes. */
@@ -180,18 +194,27 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 .putString("move", uris?.joinToString("\n") { it.toString() } ?: "*").apply()
             val request = OneTimeWorkRequestBuilder<BackupWorker>()
                 .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 1, TimeUnit.MINUTES)
                 .apply { if (uris != null) setInputData(workDataOf(ONLY to uris.map { it.toString() }.toTypedArray())) }
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, request)
         }
         const val AUTOMATIC = "backup-automatic"
 
-        fun now(context: Context) {
+        fun now(context: Context, policy: ExistingWorkPolicy = ExistingWorkPolicy.REPLACE) {
             val request = OneTimeWorkRequestBuilder<BackupWorker>()
                 .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
+                // Retried every minute while the server is out of reach (and at once when it is back, see resume).
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 1, TimeUnit.MINUTES)
                 .build()
             // Replaces a run waiting to retry; the button is disabled while one actually runs.
-            WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, request)
+            WorkManager.getInstance(context).enqueueUniqueWork(NOW, policy, request)
+        }
+
+        /** The server is back: a backup that failed for it starts again now, and new photos are watched again. */
+        fun resume(context: Context) {
+            if (lastProblem(context) != null) now(context, ExistingWorkPolicy.KEEP)
+            watch(context, ExistingWorkPolicy.KEEP)
         }
 
         private const val WATCH = "backup-new-photos"

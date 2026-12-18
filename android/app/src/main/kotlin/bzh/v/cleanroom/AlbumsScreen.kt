@@ -22,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,8 +52,11 @@ fun AlbumsScreen(modifier: Modifier) {
     var showFavourites by remember { mutableStateOf(false) }
     var asking by remember { mutableStateOf<Album?>(null) }
     var reload by remember { mutableStateOf(0) }
-    LaunchedEffect(reload) {
+    val generation by Connection.generation.collectAsState()
+    // Again when the server is back after an outage.
+    LaunchedEffect(reload, generation) {
         try {
+            error = null
             albums = Api.albums()
             favourites = Api.favorites(0, 1)
             people = runCatching { Api.people() }.getOrDefault(emptyList())

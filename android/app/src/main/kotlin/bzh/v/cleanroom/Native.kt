@@ -22,6 +22,7 @@ object Native {
     @JvmStatic external fun pair(url: String, fingerprint: String, username: String, password: String, totp: String,
                                  device: String): String
     @JvmStatic external fun signOut(): String
+    @JvmStatic external fun reset(): String
     @JvmStatic external fun call(method: String, path: String, body: String): String
     @JvmStatic external fun bytes(path: String): ByteArray?
     @JvmStatic external fun relayUrl(path: String): String
@@ -44,10 +45,19 @@ fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
 /** The server's API, off the main thread. */
 object Api {
-    suspend fun get(path: String): Any? = withContext(Dispatchers.IO) { unwrap(Native.call("GET", path, "")) }
+    suspend fun get(path: String): Any? = withContext(Dispatchers.IO) { watched { unwrap(Native.call("GET", path, "")) } }
 
     suspend fun post(path: String, body: JSONObject? = null): Any? =
-        withContext(Dispatchers.IO) { unwrap(Native.call("POST", path, body?.toString() ?: "")) }
+        withContext(Dispatchers.IO) { watched { unwrap(Native.call("POST", path, body?.toString() ?: "")) } }
+
+    /** Tells [Connection] whether the server answered. */
+    private inline fun <T> watched(call: () -> T): T =
+        try {
+            call().also { Connection.reached() }
+        } catch (e: Exception) {
+            if (unreachable(e)) Connection.lost() else Connection.reached()
+            throw e
+        }
 
     suspend fun media(offset: Int, limit: Int): MediaPage =
         MediaPage.from(get("/api/v1/media?offset=$offset&limit=$limit") as JSONObject)

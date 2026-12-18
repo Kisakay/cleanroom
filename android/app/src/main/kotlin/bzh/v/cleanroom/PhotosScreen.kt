@@ -24,6 +24,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,7 +46,9 @@ import androidx.compose.ui.window.DialogProperties
 /** A remote picture: the thumbnail or preview at `path`, loaded when shown. */
 @Composable
 fun RemoteImage(path: String, modifier: Modifier = Modifier, crop: Boolean = true, placeholder: Boolean = true) {
-    val image by produceState(Images.cached(path), path) { if (value == null) value = Images.load(path) }
+    // A picture that failed to load is asked again when the server is back.
+    val generation by Connection.generation.collectAsState()
+    val image by produceState(Images.cached(path), path, generation) { if (value == null) value = Images.load(path) }
     val backdrop = if (placeholder) Modifier.background(MaterialTheme.colorScheme.surfaceVariant) else Modifier
     Box(modifier.then(backdrop), contentAlignment = Alignment.Center) {
         image?.let {
@@ -71,11 +74,15 @@ fun PhotoGrid(modifier: Modifier, load: suspend (offset: Int) -> MediaPage, head
             val page = load(items.size)
             total = page.total
             items += page.items
+            error = null
         } catch (e: Exception) {
-            error = e.message
+            error = if (unreachable(e)) "Cannot reach your server: trying again by itself…" else e.message
         }
     }
+    val generation by Connection.generation.collectAsState()
     LaunchedEffect(Unit) { more() }
+    // The server is back: what failed loads now.
+    LaunchedEffect(generation) { if (error != null) more() }
     LaunchedEffect(grid) {
         snapshotFlow { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }.collect { last ->
             if (last >= items.size - 30 && items.isNotEmpty()) more()

@@ -24,6 +24,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -74,7 +79,30 @@ private fun Root() {
     var tab by rememberSaveable { mutableStateOf(Tab.Photos) }
     // Which photos to blur: asked once the app is paired.
     androidx.compose.runtime.LaunchedEffect(paired) { Blur.reload() }
-    Scaffold(bottomBar = {
+    val notices = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(paired) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            notices.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    val reachable by Connection.reachable.collectAsState()
+    Scaffold(topBar = {
+        if (!reachable) {
+            Surface(color = MaterialTheme.colorScheme.errorContainer) {
+                androidx.compose.foundation.layout.Row(
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text("  Reconnecting to your server…", style = MaterialTheme.typography.bodyMedium,
+                         color = MaterialTheme.colorScheme.onErrorContainer)
+                }
+            }
+        }
+    }, bottomBar = {
         NavigationBar {
             Tab.entries.forEach { entry ->
                 NavigationBarItem(selected = tab == entry, onClick = { tab = entry },
