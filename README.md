@@ -329,6 +329,12 @@ from OpenStreetMap (or from the `{z}/{x}/{y}` URL in `$CLEANROOM_MAP_TILES`) and
 offline. The browser session is an HttpOnly cookie that page scripts cannot read; the dashboard is served with a
 strict Content-Security-Policy.
 
+The server looks after itself: every day it checks the catalogue's integrity (shown in `/api/v1/health`), deletes
+expired sessions and audit entries older than a year, and copies the catalogue to
+`.cleanroom/backups/catalogue-<date>.sqlite` (the last seven kept; a damaged catalogue is never copied over the good
+ones). Uploads stop before the disk is full, keeping 2 GiB free (`CLEANROOM_MIN_FREE_BYTES` to change it). Failed
+sign-ins lock an account out after 5 tries and a network address after 20, for 15 minutes.
+
 ### Connecting from another computer
 
 ```sh
