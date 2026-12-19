@@ -21,6 +21,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const TTL: Duration = Duration::from_secs(1);
 
+static WRITE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+/// How many write requests the kernel sent this process's mounts, to check that small writes are gathered.
+pub fn write_requests() -> u64 {
+    WRITE_REQUESTS.load(Ordering::Relaxed)
+}
+
 type Reply<T> = std::result::Result<T, Errno>;
 
 fn io<T>(result: std::io::Result<T>) -> Reply<T> {
@@ -237,8 +244,16 @@ fn system_time(time: TimeOrNow) -> SystemTime {
 impl Filesystem for VaultFs {
     /// Requests of up to 1 MiB (writes, reads, read-ahead) where the kernel allows it, instead of 128 KiB: on a
     /// network share every request to the storage is a round trip.
+    ///
+    /// And the kernel's write-back cache: small writes (SQLite's 4 KiB pages) gather in the page cache, which
+    /// sends them in large, page-aligned requests when it flushes (on `fsync`, `close`, or under memory pressure)
+    /// instead of one request each. Plaintext was already in the page cache for reads; `fsync` still waits for
+    /// the data to be on the storage. `CLEANROOM_VAULT_WRITEBACK=0` turns it off.
     fn init(&mut self, _req: &Request, config: &mut fuser::KernelConfig) -> std::io::Result<()> {
         let _ = config.add_capabilities(fuser::InitFlags::FUSE_MAX_PAGES | fuser::InitFlags::FUSE_BIG_WRITES);
+        if std::env::var_os("CLEANROOM_VAULT_WRITEBACK").is_none_or(|v| v != "0") {
+            let _ = config.add_capabilities(fuser::InitFlags::FUSE_WRITEBACK_CACHE);
+        }
         let _ = config.set_max_write(1 << 20);
         if let Err(nearest) = config.set_max_readahead(1 << 20) {
             let _ = config.set_max_readahead(nearest);
@@ -497,6 +512,7 @@ impl Filesystem for VaultFs {
     #[allow(clippy::too_many_arguments)]
     fn write(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, offset: u64, data: &[u8], _write_flags: WriteFlags,
              _flags: OpenFlags, _lock_owner: Option<LockOwner>, reply: ReplyWrite) {
+        WRITE_REQUESTS.fetch_add(1, Ordering::Relaxed);
         let result = (|| {
             self.writable()?;
             let handle = self.handle(fh)?;

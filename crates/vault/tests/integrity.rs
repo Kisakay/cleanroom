@@ -217,3 +217,26 @@ fn files_written_through_the_mount_open_again_after_a_remount() {
     assert_eq!(fs::read(setup.at.join("2025/notes.txt")).unwrap(), b"x");
     mounted.unmount().unwrap();
 }
+
+#[test]
+fn small_writes_reach_the_vault_gathered() {
+    if !fuse() {
+        return;
+    }
+    let setup = Setup::new();
+    let mounted = setup.mount();
+    let before = cleanroom_vault::mount::write_requests();
+    let mut file = fs::File::create(setup.at.join("catalogue.sqlite")).unwrap();
+    // 100 pages written one by one, as SQLite does, then made durable.
+    for page in 0..100u8 {
+        file.write_all(&[page; 4096]).unwrap();
+    }
+    file.sync_all().unwrap();
+    drop(file);
+    let requests = cleanroom_vault::mount::write_requests() - before;
+    assert!(requests < 20, "{requests} write requests for 100 pages: the write-back cache is not on");
+    let read = fs::read(setup.at.join("catalogue.sqlite")).unwrap();
+    assert_eq!(read.len(), 409_600);
+    assert!(read.chunks(4096).enumerate().all(|(i, page)| page.iter().all(|b| *b == i as u8)));
+    mounted.unmount().unwrap();
+}

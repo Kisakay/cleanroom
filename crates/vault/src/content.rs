@@ -220,16 +220,29 @@ impl<'a> Content<'a> {
     fn write_within(&self, id: &[u8; 16], offset: u64, data: &[u8], size: u64, nonces: &mut Sealed) -> Result<()> {
         let end = offset + data.len() as u64;
         let (first, last) = (offset / BLOCK, (end - 1) / BLOCK);
-        // The blocks touched that already exist are decrypted first, so the bytes around the write are kept.
-        let mut plain = match size {
-            0 => Vec::new(),
-            _ if first > (size - 1) / BLOCK => Vec::new(),
-            _ => self.blocks(id, first, last.min((size - 1) / BLOCK), size, None)?,
+        let base = first * BLOCK;
+        // The touched blocks span the write and whatever already exists in them.
+        let existing_end = size.min((last + 1) * BLOCK);
+        let mut plain = vec![0u8; (end.max(existing_end) - base) as usize];
+        // Only the edge blocks the write covers partly are decrypted, to keep the bytes around it: on a network
+        // share every read is a round trip, and a write of whole blocks (the kernel's page cache writes pages)
+        // needs none.
+        let mut keep = |index: u64| -> Result<()> {
+            let mut block = self.blocks(id, index, index, size, None)?;
+            let at = ((index - first) * BLOCK) as usize;
+            plain[at..at + block.len()].copy_from_slice(&block);
+            block.zeroize();
+            Ok(())
         };
-        let start = (offset - first * BLOCK) as usize;
-        if plain.len() < start + data.len() {
-            plain.resize(start + data.len(), 0);
+        let head_partial = !offset.is_multiple_of(BLOCK) && base < size;
+        if head_partial {
+            keep(first)?;
         }
+        let tail_partial = !end.is_multiple_of(BLOCK) && end < existing_end;
+        if tail_partial && !(head_partial && last == first) {
+            keep(last)?;
+        }
+        let start = (offset - base) as usize;
         plain[start..start + data.len()].copy_from_slice(data);
         let mut sealed = Vec::with_capacity(plain.len() + plain.len().div_ceil(BLOCK as usize) * OVERHEAD as usize);
         for (i, block) in plain.chunks(BLOCK as usize).enumerate() {
