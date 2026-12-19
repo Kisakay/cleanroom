@@ -325,6 +325,10 @@ from the middle), AES-256-SIV names, an HMAC-authenticated header, and a sealed 
 (ML-KEM-768 + X25519) public key so imports keep working while locked. The keys and the mount live in a daemon
 process of their own. `cleanroomd --vault` starts sealed and is unlocked from the dashboard; `cleanroom vault`
 creates, mounts, seals and changes the passphrase. Specification and proofs: `crates/vault/PROTOCOL.md`.
+A vault can live on a network share (NAS, NFS, SMB, sshfs): a lease keeps it to one machine at a time, and an
+authenticated manifest, anchored on the machine's own disk, refuses files swapped, cut, added or rolled back and
+an older state of the whole vault. FUSE's write-back cache gathers SQLite's small writes: over a VPN link of a few
+MB/s, 5,000 catalogue rows take 40 seconds instead of 11 minutes (`tests/network.rs` measures any share).
 Remaining: the desktop app opening a vault, moving an existing library into a vault from the app, and the phone
 import sealing files while the vault is locked.
 
