@@ -166,6 +166,21 @@ object Api {
         return (0 until list.length()).map { Album.from(list.getJSONObject(it)) }
     }
 
+    /** Sets the order an album is shown in, here and on the dashboard. */
+    suspend fun setAlbumSort(album: Album, sort: String) = withContext(Dispatchers.IO) {
+        unwrap(Native.call("PATCH", "/api/v1/albums/${album.id}", JSONObject().put("sort", sort).toString()))
+    }
+
+    /** Every item of an album, page after page. */
+    suspend fun allAlbumItems(id: Long): List<MediaItem> {
+        val out = mutableListOf<MediaItem>()
+        while (true) {
+            val page = albumItems(id, out.size, 500)
+            out += page.items
+            if (page.items.isEmpty() || out.size >= page.total) return out.distinctBy { it.path }
+        }
+    }
+
     suspend fun albumItems(id: Long, offset: Int, limit: Int): MediaPage =
         MediaPage.from(get("/api/v1/albums/$id/items?offset=$offset&limit=$limit") as JSONObject)
 
@@ -214,12 +229,24 @@ data class MediaPage(val items: List<MediaItem>, val total: Int) {
     }
 }
 
-data class Album(val id: Long, val name: String, val count: Int, val cover: String?, val locked: Boolean) {
+data class Album(val id: Long, val name: String, val count: Int, val cover: String?, val locked: Boolean,
+                 val sort: String = "date_asc") {
     companion object {
         fun from(json: JSONObject) = Album(
             json.getLong("id"), json.getString("name"), json.optInt("count"),
             json.optString("cover").ifEmpty { null }?.takeUnless { json.isNull("cover") },
             json.optBoolean("locked"),
+            json.optString("sort").ifEmpty { "date_asc" },
+        )
+
+        /** The orders an album can be shown in: server value and label. */
+        val SORTS = listOf(
+            "date_desc" to "Newest first",
+            "date_asc" to "Oldest first",
+            "file_name" to "File name",
+            "largest" to "Largest first",
+            "name" to "Folder",
+            "manual" to "Own order",
         )
     }
 }

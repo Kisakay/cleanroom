@@ -306,6 +306,7 @@ fun Viewer(items: List<MediaItem>, start: Int, onClose: () -> Unit, album: Album
 @Composable
 private fun InfoSheet(item: MediaItem, album: Album?, onDismiss: () -> Unit, onRemoved: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val people by produceState(emptyList<String>(), item.path) { value = runCatching { Api.people(item) }.getOrDefault(emptyList()) }
     var rating by remember(item.path) { mutableIntStateOf(item.rating ?: 0) }
     var choosingAlbum by remember { mutableStateOf(false) }
@@ -339,6 +340,10 @@ private fun InfoSheet(item: MediaItem, album: Album?, onDismiss: () -> Unit, onR
                     scope.launch { similar = runCatching { Api.similar(item) }.getOrElse { note = it.message; null } }
                 }) { Text("Similar photos") }
             }
+            androidx.compose.material3.OutlinedButton(onClick = {
+                Downloads.save(context, listOf(item))
+                note = "Saving to the phone (Pictures/Cleanroom)…"
+            }) { Text(if (item.isVideo) "Save the video to the phone" else "Save the photo to the phone") }
             album?.let { current ->
                 androidx.compose.material3.OutlinedButton(onClick = {
                     scope.launch {

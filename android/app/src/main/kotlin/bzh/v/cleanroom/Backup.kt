@@ -37,7 +37,11 @@ object Phone {
         )) {
             val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
                                   MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED)
-            context.contentResolver.query(collection, columns, null, null,
+            // Copies saved from the library (Downloads.kt) are left out: they are there already.
+            val saved = "${MediaStore.MediaColumns.RELATIVE_PATH} IS NULL OR " +
+                "(${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE ?)"
+            val folders = arrayOf("Pictures/${Downloads.FOLDER}/%", "Movies/${Downloads.FOLDER}/%")
+            context.contentResolver.query(collection, columns, saved, folders,
                                           "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { cursor ->
                 while (cursor.moveToNext()) {
                     val uri = ContentUris.withAppendedId(collection, cursor.getLong(0))

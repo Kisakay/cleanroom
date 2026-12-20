@@ -100,15 +100,50 @@ fun AlbumsScreen(modifier: Modifier) {
     val shown = open
     if (shown != null) {
         BackHandler { open = null }
-        PhotoGrid(modifier, album = shown, load = { offset -> Api.albumItems(shown.id, offset, 300) }, header = {
-            Column {
-                Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 8.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { open = null }) { Text("← Albums") }
-                    Text(shown.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        var sorting by remember { mutableStateOf(false) }
+        var note by remember { mutableStateOf<String?>(null) }
+        // A new order reloads the grid from the start.
+        androidx.compose.runtime.key(shown.id, shown.sort) {
+            PhotoGrid(modifier, album = shown, load = { offset -> Api.albumItems(shown.id, offset, 300) }, header = {
+                Column {
+                    Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 8.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { open = null }) { Text("← Albums") }
+                        Text(shown.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                        Box {
+                            TextButton(onClick = { sorting = true }) {
+                                Text(Album.SORTS.firstOrNull { it.first == shown.sort }?.second ?: "Sort")
+                            }
+                            androidx.compose.material3.DropdownMenu(sorting, onDismissRequest = { sorting = false }) {
+                                Album.SORTS.forEach { (value, label) ->
+                                    androidx.compose.material3.DropdownMenuItem(text = { Text(label) }, onClick = {
+                                        sorting = false
+                                        scope.launch {
+                                            runCatching { Api.setAlbumSort(shown, value) }
+                                                .onSuccess { open = shown.copy(sort = value) }
+                                                .onFailure { note = it.message }
+                                        }
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            scope.launch {
+                                note = runCatching { Api.allAlbumItems(shown.id) }.fold({ items ->
+                                    Downloads.save(context, items)
+                                    "Saving ${items.size} items to the phone (Pictures/Cleanroom)…"
+                                }, { it.message })
+                            }
+                        }) { Text("Save the album to the phone") }
+                    }
+                    note?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall) }
+                    AlbumActions(shown, onLocked = { open = null; reload++ })
                 }
-                AlbumActions(shown, onLocked = { open = null; reload++ })
-            }
-        })
+            })
+        }
         return
     }
     Column(modifier.fillMaxSize()) {
