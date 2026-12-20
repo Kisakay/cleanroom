@@ -70,12 +70,20 @@ fun PhotoGrid(modifier: Modifier, load: suspend (offset: Int) -> MediaPage, head
     var open by remember { mutableStateOf<Int?>(null) }
     val grid = rememberLazyGridState()
 
+    // Where the next page starts on the server: it can differ from the items shown, see below.
+    var next by remember { mutableIntStateOf(0) }
+
     suspend fun more() {
-        if (total >= 0 && items.size >= total) return
+        if (total >= 0 && next >= total) return
         try {
-            val page = load(items.size)
+            val page = load(next)
             total = page.total
-            items += page.items
+            next += page.items.size
+            // A photo added on the server while scrolling shifts the pages by one: the next page then repeats an
+            // item already shown, and two tiles with the same key crash the grid. Repeats are dropped.
+            val shown = items.mapTo(HashSet()) { it.path }
+            items += page.items.filter { shown.add(it.path) }
+            if (page.items.isEmpty()) total = next
             error = null
         } catch (e: Exception) {
             error = if (unreachable(e)) "Cannot reach your server: trying again by itself…" else e.message
