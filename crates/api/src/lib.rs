@@ -453,9 +453,14 @@ pub enum AlbumSort {
     #[default]
     DateAsc,
     DateDesc,
+    /// By path in the library (folders by date, then file name).
     Name,
     /// The order set by hand (drag and drop).
     Manual,
+    /// By file name alone, whatever its folder.
+    FileName,
+    /// Largest files first.
+    Largest,
 }
 
 impl AlbumSort {
@@ -465,11 +470,14 @@ impl AlbumSort {
             AlbumSort::DateDesc => "date_desc",
             AlbumSort::Name => "name",
             AlbumSort::Manual => "manual",
+            AlbumSort::FileName => "file_name",
+            AlbumSort::Largest => "largest",
         }
     }
 
     pub fn parse(value: &str) -> Self {
-        [AlbumSort::DateAsc, AlbumSort::DateDesc, AlbumSort::Name, AlbumSort::Manual]
+        [AlbumSort::DateAsc, AlbumSort::DateDesc, AlbumSort::Name, AlbumSort::Manual, AlbumSort::FileName,
+         AlbumSort::Largest]
             .into_iter()
             .find(|sort| sort.as_str() == value)
             .unwrap_or_default()

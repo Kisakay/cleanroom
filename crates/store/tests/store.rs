@@ -95,6 +95,26 @@ async fn suite(store: Store) {
     store.set_setting("layout", "month").await.unwrap();
     store.set_setting("layout", "day").await.unwrap();
     assert_eq!(store.setting("layout").await.unwrap().as_deref(), Some("day"));
+
+    // An album sorted by date, path, file name and size.
+    let album = store.create_album("Sorted", None, None).await.unwrap();
+    let all: Vec<String> = ["dedup/2024/07/a.jpg", "dedup/2023/01/b.jpg", "dedup/2025/03/c.mp4", "dedup/unknown-date/d.png"]
+        .map(String::from).to_vec();
+    store.add_to_album(album, &all).await.unwrap();
+    let order = |sort: cleanroom_api::AlbumSort| {
+        let store = &store;
+        async move {
+            let update = cleanroom_api::UpdateAlbum { sort: Some(sort), ..Default::default() };
+            store.update_album(album, &update).await.unwrap();
+            let page = store.album_items(album, 0, 10).await.unwrap().unwrap();
+            page.items.iter().map(|m| m.path.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(order(cleanroom_api::AlbumSort::DateDesc).await, ["c.mp4", "a.jpg", "b.jpg", "d.png"]);
+    assert_eq!(order(cleanroom_api::AlbumSort::DateAsc).await, ["b.jpg", "a.jpg", "c.mp4", "d.png"]);
+    assert_eq!(order(cleanroom_api::AlbumSort::Name).await, ["b.jpg", "a.jpg", "c.mp4", "d.png"]);
+    assert_eq!(order(cleanroom_api::AlbumSort::FileName).await, ["a.jpg", "b.jpg", "c.mp4", "d.png"]);
+    assert_eq!(order(cleanroom_api::AlbumSort::Largest).await, ["c.mp4", "b.jpg", "a.jpg", "d.png"]);
     store.close().await;
 }
 

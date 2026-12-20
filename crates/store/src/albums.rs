@@ -69,6 +69,10 @@ fn order_by(sort: AlbumSort, manual: bool) -> &'static str {
     match sort {
         AlbumSort::DateDesc => "m.date DESC NULLS LAST, m.path",
         AlbumSort::Name => "m.path",
+        // The file name: the path without what rtrim keeps (everything up to the last '/'), in SQL both SQLite
+        // and PostgreSQL accept.
+        AlbumSort::FileName => "replace(m.path, rtrim(m.path, replace(m.path, '/', '')), ''), m.path",
+        AlbumSort::Largest => "m.size DESC NULLS LAST, m.path",
         AlbumSort::Manual if manual => "i.position ASC NULLS LAST, m.date ASC NULLS LAST, m.path",
         _ => "m.date ASC NULLS LAST, m.path",
     }
