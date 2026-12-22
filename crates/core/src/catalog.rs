@@ -228,6 +228,9 @@ pub struct Query {
     pub small: bool,
     pub unreadable: bool,
     pub undated: bool,
+    /// Only these media paths, in this order (a search by content, best match first); the other filters still
+    /// apply.
+    pub ranked: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -470,6 +473,13 @@ impl Catalog {
         if q.undated {
             clauses.push("m.date IS NULL".into());
         }
+        if let Some(ranked) = &q.ranked {
+            if ranked.is_empty() {
+                return Ok(Vec::new());
+            }
+            clauses.push(format!("m.path IN ({})", vec!["?"; ranked.len()].join(",")));
+            values.extend(ranked.iter().map(|path| V::Text(path.clone())));
+        }
         let mut order = if q.oldest_first {
             "m.date IS NULL, m.taken ASC, m.path ASC"
         } else {
@@ -549,6 +559,9 @@ impl Catalog {
                 order = match sort.as_deref() {
                     Some("date_desc") => "m.date IS NULL, m.taken DESC, m.path DESC",
                     Some("name") => "m.path ASC",
+                    // The file name: the path without everything up to its last '/'.
+                    Some("file_name") => "replace(m.path, rtrim(m.path, replace(m.path, '/', '')), ''), m.path",
+                    Some("largest") => "m.size DESC, m.path",
                     Some("manual") if !join.is_empty() && self.has_column("album_items", "position") => {
                         "a.position IS NULL, a.position, m.date IS NULL, m.taken ASC, m.path ASC"
                     }
@@ -565,7 +578,12 @@ impl Catalog {
             .prepare(&sql)?
             .query_map(params_from_iter(values.iter()), MediaItem::from_row)?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(if q.bursts { Self::bursts(items, 2.0) } else { items })
+        let mut items = if q.bursts { Self::bursts(items, 2.0) } else { items };
+        if let Some(ranked) = &q.ranked {
+            let rank: HashMap<&str, usize> = ranked.iter().enumerate().map(|(i, p)| (p.as_str(), i)).collect();
+            items.sort_by_key(|item| rank.get(item.path.as_str()).copied().unwrap_or(usize::MAX));
+        }
+        Ok(items)
     }
 
     pub fn all(&self) -> Result<Vec<MediaItem>> {

@@ -35,6 +35,14 @@ fn chronological_query_and_filters() {
     assert_eq!(q(Query { period: Some("2023-05".into()), ..Query::default() }).len(), 1);
     assert_eq!(q(Query { period: Some("unknown".into()), ..Query::default() }).len(), 1);
     assert!(q(Query { kind: Some("video".into()), ..Query::default() }).is_empty());
+    // A search by content: only the photos found, best match first, other filters still applying.
+    let found = |paths: &[&str]| Some(paths.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+    let ranked = q(Query { ranked: found(&["dedup/2022/08/beach.jpg", "dedup/2023/05/paris.jpg"]), ..Query::default() });
+    assert_eq!(paths(ranked), ["dedup/2022/08/beach.jpg", "dedup/2023/05/paris.jpg"]);
+    let with_gps = q(Query { ranked: found(&["dedup/2022/08/beach.jpg", "dedup/2023/05/paris.jpg"]), gps: true,
+                             ..Query::default() });
+    assert_eq!(paths(with_gps), ["dedup/2023/05/paris.jpg"]);
+    assert!(q(Query { ranked: found(&[]), ..Query::default() }).is_empty());
     let periods = indexed.periods().unwrap();
     assert!(periods.contains(&("2023".into(), 1)) && periods.contains(&("unknown".into(), 1)), "{periods:?}");
     assert_eq!(indexed.refresh(None, None, None).unwrap(), 0); // nothing changed

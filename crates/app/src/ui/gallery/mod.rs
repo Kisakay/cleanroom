@@ -1,6 +1,7 @@
 //! Chronological gallery, filters, favorites, albums, map and viewer.
 
 mod compare;
+mod content;
 mod grid;
 mod loader;
 mod viewer;
@@ -200,6 +201,11 @@ pub struct Gallery {
     search: String,
     search_edited: Option<Instant>,
     focus_search: bool,
+    /// The search field describes what photos show (AI) instead of matching names and cameras.
+    by_content: bool,
+    /// Photos found by the last search by content, best first.
+    ranked: Option<Vec<String>>,
+    content: content::ContentSearch,
     kind: usize,
     camera: Option<String>,
     oldest_first: bool,
@@ -256,6 +262,9 @@ impl Gallery {
             search: String::new(),
             search_edited: None,
             focus_search: false,
+            by_content: false,
+            ranked: None,
+            content: content::ContentSearch::default(),
             kind: 0,
             camera: None,
             oldest_first: false,
@@ -411,7 +420,9 @@ impl Gallery {
         }
         let Some(loader) = &self.loader else { return };
         let mut query = Query {
-            text: self.search.trim().to_string(),
+            // Searching by content, the text is a description: the photos found are listed instead.
+            text: if self.by_content { String::new() } else { self.search.trim().to_string() },
+            ranked: if self.by_content { self.ranked.clone() } else { None },
             kind: KINDS[self.kind].1.map(str::to_string),
             camera: self.camera.clone(),
             oldest_first: self.oldest_first,
@@ -421,6 +432,19 @@ impl Gallery {
         self.collection.apply(&mut query);
         self.items_request += 1;
         loader.send(Request::Items { id: self.items_request, query, keep_scroll });
+    }
+
+    /// Searches the library for what the search field describes (see `content`).
+    fn search_content(&mut self, ctx: &egui::Context) {
+        let text = self.search.trim().to_string();
+        let Some(library) = self.library.clone() else { return };
+        if text.is_empty() {
+            self.ranked = None;
+            self.reload(false);
+            return;
+        }
+        self.status = Some("Searching by content…".into());
+        self.content.start(ctx, library, text);
     }
 
     /// Responses from the reader thread (every frame).
@@ -1125,13 +1149,26 @@ impl Gallery {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             let search_id = egui::Id::new("gallery-search");
+            let hint = if self.by_content { "🔍  Describe a photo, then Enter" } else { "🔍  File name or camera" };
             let response = ui.add(egui::TextEdit::singleline(&mut self.search).id(search_id).desired_width(230.0)
-                .hint_text("🔍  File name or camera").margin(egui::vec2(10.0, 8.0)));
+                .hint_text(hint).margin(egui::vec2(10.0, 8.0)));
             if response.changed() {
-                self.search_edited = Some(Instant::now());
+                if !self.by_content {
+                    self.search_edited = Some(Instant::now());
+                } else if self.search.trim().is_empty() && self.ranked.is_some() {
+                    self.ranked = None;
+                    changed = true;
+                }
             }
             if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                changed = true;
+                if self.by_content {
+                    self.search_content(ui.ctx());
+                } else {
+                    changed = true;
+                }
+            }
+            if self.content.busy() {
+                ui.spinner();
             }
             if std::mem::take(&mut self.focus_search) {
                 response.request_focus();
@@ -1171,9 +1208,24 @@ impl Gallery {
                 }
             });
         });
-        // A slim second row: thumbnail size on the left, the count on the right.
+        // A slim second row: what the search looks at, thumbnail size, and the count on the right.
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = 18.0;
+            ui.label(RichText::new("Search by").color(t.muted));
+            // Name and camera, or what the photo shows (searched with the AI model when Enter is pressed).
+            let mut by_content = self.by_content;
+            ui.selectable_value(&mut by_content, false, "Name").on_hover_text("File name, camera, tag or date");
+            ui.selectable_value(&mut by_content, true, "Content")
+                .on_hover_text("What the photo shows, in any language: \"dog on a beach at sunset\"");
+            if by_content != self.by_content {
+                self.by_content = by_content;
+                self.ranked = None;
+                changed = true;
+                if by_content && !self.search.trim().is_empty() {
+                    self.search_content(ui.ctx());
+                }
+            }
+            ui.add_space(16.0);
             ui.spacing_mut().slider_width = 140.0;
             let mut width = self.thumb_width;
             let slider = ui.add(egui::Slider::new(&mut width, THUMB_MIN..=THUMB_MAX).show_value(false).text("Thumbnails"))
@@ -1343,6 +1395,18 @@ impl Page for Gallery {
         self.poll_jobs(shared);
         self.maybe_start_indexing(ctx);
         self.handle_answers(ctx, shared);
+        match self.content.poll() {
+            Some(Ok(paths)) => {
+                self.status = Some(format!("{} photos match", paths.len()));
+                self.ranked = Some(paths);
+                self.reload(false);
+            }
+            Some(Err(message)) => {
+                self.status = None;
+                shared.dialogs.error("Search by content", &message);
+            }
+            None => {}
+        }
         if let Some(edited) = self.search_edited {
             if edited.elapsed() >= SEARCH_DELAY {
                 self.reload(false);

@@ -25,6 +25,9 @@ heif = ["cleanroom-core/heif"]
 
 [dependencies]
 cleanroom-core.workspace = true
+# Search by content in the gallery (the model the server installs).
+cleanroom-ai = { workspace = true, features = ["onnx"] }
+rusqlite.workspace = true
 cleanroom-cli.workspace = true
 cleanroom-api.workspace = true
 cleanroom-client.workspace = true

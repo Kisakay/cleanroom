@@ -1298,6 +1298,7 @@ version = "3.0.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "cleanroom-ai",
  "cleanroom-api",
  "cleanroom-cli",
  "cleanroom-client",
@@ -1315,6 +1316,7 @@ dependencies = [
  "notify-rust",
  "open",
  "rfd",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "tokio",
