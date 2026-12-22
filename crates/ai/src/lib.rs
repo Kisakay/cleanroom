@@ -82,6 +82,27 @@ pub fn normalise(mut vector: Vec<f32>) -> Vec<f32> {
 }
 
 /// Cosine similarity of two unit vectors.
+/// Search results keep photos scoring at least this many standard deviations above the query's mean...
+const CUT_SPREADS: f32 = 2.0;
+/// ...unless that would leave fewer than this many.
+const MIN_RESULTS: usize = 12;
+
+/// Scores of this model do not tell "nothing matches" from a match (on a real library a nonsense query scored as high
+/// as a real one), so the cut is relative to the query: photos well above its average over the library, unless that
+/// leaves fewer than [`MIN_RESULTS`].
+pub fn keep_clear_matches<T>(scored: &mut Vec<(f32, T)>) {
+    if scored.is_empty() {
+        return;
+    }
+    let n = scored.len() as f32;
+    let mean = scored.iter().map(|(score, _)| score).sum::<f32>() / n;
+    let spread = (scored.iter().map(|(score, _)| (score - mean).powi(2)).sum::<f32>() / n).sqrt();
+    let floor = mean + CUT_SPREADS * spread;
+    if scored.iter().filter(|(score, _)| *score >= floor).count() >= MIN_RESULTS {
+        scored.retain(|(score, _)| *score >= floor);
+    }
+}
+
 pub fn similarity(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
@@ -311,5 +332,22 @@ mod tests {
         assert!(MULTILINGUAL_CLIP.installed(models.path()));
         uninstall(models.path(), &MULTILINGUAL_CLIP).unwrap();
         assert!(!folder.exists());
+    }
+}
+
+#[cfg(test)]
+mod cut_tests {
+    #[test]
+    fn results_keep_the_clear_matches_but_never_too_few() {
+        // 1,000 ordinary photos around 0.20 and 20 clear matches at 0.30.
+        let mut scored: Vec<(f32, usize)> = (0..1000).map(|i| (0.19 + (i % 3) as f32 * 0.01, i)).collect();
+        scored.extend((0..20).map(|i| (0.30, 1000 + i)));
+        super::keep_clear_matches(&mut scored);
+        assert_eq!(scored.len(), 20);
+        // With only 5 clear matches, the ranking is kept as it is (the caller trims to its limit).
+        let mut few: Vec<(f32, usize)> = (0..1000).map(|i| (0.19 + (i % 3) as f32 * 0.01, i)).collect();
+        few.extend((0..5).map(|i| (0.30, 1000 + i)));
+        super::keep_clear_matches(&mut few);
+        assert_eq!(few.len(), 1005);
     }
 }
