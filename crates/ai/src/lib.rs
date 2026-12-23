@@ -19,6 +19,8 @@ use sha2::{Digest, Sha256};
 pub mod faces;
 #[cfg(feature = "onnx")]
 pub mod nsfw;
+#[cfg(feature = "onnx")]
+pub mod ocr;
 
 /// ONNX Runtime allows one environment per process: every model shares this one.
 #[cfg(feature = "onnx")]
