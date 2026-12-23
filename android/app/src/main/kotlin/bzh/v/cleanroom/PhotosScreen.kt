@@ -143,7 +143,7 @@ fun PhotosScreen(modifier: Modifier) {
     Column(modifier.fillMaxSize()) {
         androidx.compose.material3.OutlinedTextField(
             text, { text = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            placeholder = { Text("Search: beach at sunset, a red car…") }, singleLine = true,
+            placeholder = { Text("Search: beach at sunset, a red car, ocr:\"bakery\"…") }, singleLine = true,
             leadingIcon = { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Search, null) },
             trailingIcon = {
                 if (text.isNotEmpty()) androidx.compose.material3.IconButton(onClick = { text = ""; query = "" }) {
