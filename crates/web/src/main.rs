@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use cleanroom_api::{
-    AiStatus, Album, ApiError, AuditEntry, FaceStatus, LabelCount, MediaDetails, Person, SearchResults, SensitiveStatus, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Place, Progress, Share,
+    AiStatus, Album, ApiError, AuditEntry, FaceStatus, LabelCount, MediaDetails, Person, SearchResults, SensitiveStatus, OcrStatus, EventSuggestion, DeviceInfo, DuplicatePair, Scope, Storage, UserInfo, Event, Job, JobKind, JobRequest, JobState, LibraryStats, MediaItem, MediaPage, Me, Place, Progress, Share,
     SharedAlbum,
 };
 use gloo_net::http::{Request, Response};
@@ -239,6 +239,7 @@ fn Dashboard() -> impl IntoView {
     let ai = RwSignal::new(None::<AiStatus>);
     let faces = RwSignal::new(None::<FaceStatus>);
     let sensitive = RwSignal::new(None::<SensitiveStatus>);
+    let ocr = RwSignal::new(None::<OcrStatus>);
     let jobs = RwSignal::new(Vec::<Job>::new());
     let progress = RwSignal::new(HashMap::<i64, Progress>::new());
     let live = RwSignal::new(false);
@@ -260,6 +261,9 @@ fn Dashboard() -> impl IntoView {
             }
             if let Ok(status) = get::<SensitiveStatus>("/api/v1/sensitive/status").await {
                 sensitive.set(Some(status));
+            }
+            if let Ok(status) = get::<OcrStatus>("/api/v1/ocr/status").await {
+                ocr.set(Some(status));
             }
         });
     };
@@ -370,6 +374,27 @@ fn Dashboard() -> impl IntoView {
                     view! {
                         <p>{format!("{} of {} photos checked; {} sensitive.", status.scanned, status.images, status.sensitive)}</p>
                         <button disabled=complete on:click=move |_| start(JobKind::Sensitive)>"Check photos"</button>
+                    }.into_any()
+                }}
+            </div>
+        })}
+        {move || ocr.get().filter(|status| status.available).map(|status| view! {
+            <h2>"Text in photos"</h2>
+            <div class="card row">
+                {if !status.installed {
+                    view! {
+                        <p>{format!("Read the text photos show (signs, screenshots, receipts, documents) with {} ({}), \
+                                     on this server, then find them with ocr:\"word\" in the gallery's search.",
+                                    status.label, human_size(status.size as i64))}<br />
+                           <span class="muted">{status.licence.clone()}</span></p>
+                        <button on:click=move |_| start(JobKind::InstallOcrModel)>"Install text recognition"</button>
+                    }.into_any()
+                } else {
+                    let complete = status.read >= status.images;
+                    view! {
+                        <p>{format!("{} of {} photos read; {} show text. Search them with ocr:\"word\".",
+                                    status.read, status.images, status.with_text)}</p>
+                        <button disabled=complete on:click=move |_| start(JobKind::Ocr)>"Read new photos"</button>
                     }.into_any()
                 }}
             </div>
@@ -506,8 +531,8 @@ fn Gallery() -> impl IntoView {
         <h1>"Gallery " <span class="muted">{move || format!("({})", total.get())}</span></h1>
         <form class="card row" role="search" on:submit=search>
             <div>
-                <label for="search">"Search by what photos show, in any language"</label>
-                <input id="search" type="search" placeholder="a cat on a sofa, snow in the mountains…" prop:value=query
+                <label for="search">"Search by what photos show, in any language, or by the text in them: ocr:\"word\""</label>
+                <input id="search" type="search" placeholder="a cat on a sofa, snow in the mountains, ocr:\"bakery\"…" prop:value=query
                        on:input=move |ev| set_query.set(event_target_value(&ev)) />
             </div>
             <button type="submit">"Search"</button>
