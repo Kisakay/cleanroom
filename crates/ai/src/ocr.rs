@@ -249,12 +249,7 @@ impl Ocr {
                 lines.push(Line { text, confidence, left, top, width: bw, height: bh });
             }
         }
-        // Reading order: rows (lines whose middles are within half a line of each other), then left to right.
-        lines.sort_by(|a, b| {
-            let (ma, mb) = (a.top + a.height / 2, b.top + b.height / 2);
-            if ma.abs_diff(mb) < a.height.min(b.height) / 2 { a.left.cmp(&b.left) } else { ma.cmp(&mb) }
-        });
-        Ok(lines)
+        Ok(reading_order(lines))
     }
 
     /// All the text of a picture, one line per line found.
@@ -263,9 +258,52 @@ impl Ocr {
     }
 }
 
+/// Lines in reading order: top to bottom by their middles, grouped into rows (a line joins the row when its middle
+/// is within half a line of the row's first one), each row left to right. Built in two steps: a comparison that
+/// mixed "same row" and "above" would not be a total order (A on B's row, B on C's, A not on C's), which sorting
+/// refuses.
+fn reading_order(mut lines: Vec<Line>) -> Vec<Line> {
+    let middle = |line: &Line| line.top + line.height / 2;
+    lines.sort_by_key(|line| (middle(line), line.left));
+    let mut ordered = Vec::with_capacity(lines.len());
+    let mut row: Vec<Line> = Vec::new();
+    for line in lines {
+        let starts_row = row.first().is_none_or(|first| {
+            middle(&line).abs_diff(middle(first)) >= first.height.min(line.height) / 2
+        });
+        if starts_row {
+            row.sort_by_key(|l| l.left);
+            ordered.append(&mut row);
+        }
+        row.push(line);
+    }
+    row.sort_by_key(|l| l.left);
+    ordered.append(&mut row);
+    ordered
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn line(text: &str, left: u32, top: u32, height: u32) -> Line {
+        Line { text: text.into(), confidence: 1.0, left, top, width: 50, height }
+    }
+
+    #[test]
+    fn lines_come_in_reading_order_even_when_rows_overlap() {
+        let lines = vec![
+            line("world", 200, 10, 20),
+            line("second", 0, 60, 20),
+            line("hello", 0, 12, 20),
+            line("row", 120, 64, 20),
+        ];
+        let texts: Vec<String> = reading_order(lines).into_iter().map(|l| l.text).collect();
+        assert_eq!(texts, ["hello", "world", "second", "row"]);
+        // Many slightly offset lines (a staircase, where "same row" is not transitive): no panic, every line kept.
+        let stairs: Vec<Line> = (0..200).map(|i| line(&i.to_string(), (i * 37 % 500) as u32, (i * 3) as u32, 8)).collect();
+        assert_eq!(reading_order(stairs).len(), 200);
+    }
 
     #[test]
     fn regions_are_found_grown_and_filtered() {
