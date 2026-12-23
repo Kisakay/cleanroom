@@ -43,6 +43,22 @@ fn chronological_query_and_filters() {
                              ..Query::default() });
     assert_eq!(paths(with_gps), ["dedup/2023/05/paris.jpg"]);
     assert!(q(Query { ranked: found(&[]), ..Query::default() }).is_empty());
+    // Text read in the photos (by the server's OCR job): none before the table exists, then found by its words.
+    assert!(q(Query { ocr: vec!["boulangerie".into()], ..Query::default() }).is_empty());
+    {
+        let db = rusqlite::Connection::open(env.library.join(".cleanroom").join("catalogue.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE ocr_text (path TEXT NOT NULL, model TEXT NOT NULL, text TEXT NOT NULL, created TEXT NOT NULL,
+                                    PRIMARY KEY(path, model));
+             INSERT INTO ocr_text VALUES ('dedup/2022/08/beach.jpg', 'm', 'Boulangerie du Port', 't'),
+                                         ('dedup/2023/05/paris.jpg', 'm', 'Tour Eiffel 100%', 't');").unwrap();
+    }
+    let ocr = |terms: &[&str]| terms.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+    assert_eq!(paths(q(Query { ocr: ocr(&["boulangerie"]), ..Query::default() })), ["dedup/2022/08/beach.jpg"]);
+    assert_eq!(paths(q(Query { ocr: ocr(&["du port", "boulangerie"]), ..Query::default() })), ["dedup/2022/08/beach.jpg"]);
+    assert!(q(Query { ocr: ocr(&["boulangerie", "eiffel"]), ..Query::default() }).is_empty());
+    assert_eq!(paths(q(Query { ocr: ocr(&["100%"]), ..Query::default() })), ["dedup/2023/05/paris.jpg"]);
+    assert!(q(Query { ocr: ocr(&["eiffel"]), gps: false, kind: Some("video".into()), ..Query::default() }).is_empty());
     let periods = indexed.periods().unwrap();
     assert!(periods.contains(&("2023".into(), 1)) && periods.contains(&("unknown".into(), 1)), "{periods:?}");
     assert_eq!(indexed.refresh(None, None, None).unwrap(), 0); // nothing changed

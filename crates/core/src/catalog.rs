@@ -231,6 +231,8 @@ pub struct Query {
     /// Only these media paths, in this order (a search by content, best match first); the other filters still
     /// apply.
     pub ranked: Option<Vec<String>>,
+    /// Words the text read in the photo must all contain (`ocr:"word"` in a search, read by the server).
+    pub ocr: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -472,6 +474,17 @@ impl Catalog {
         }
         if q.undated {
             clauses.push("m.date IS NULL".into());
+        }
+        if !q.ocr.is_empty() {
+            // Text read by the server's OCR job: no table yet means no photo has been read.
+            if !self.has_column("ocr_text", "text") {
+                return Ok(Vec::new());
+            }
+            for term in &q.ocr {
+                clauses.push("EXISTS (SELECT 1 FROM ocr_text o WHERE o.path = m.path AND lower(o.text) LIKE ? ESCAPE '\\')".into());
+                let escaped = term.to_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+                values.push(V::Text(format!("%{escaped}%")));
+            }
         }
         if let Some(ranked) = &q.ranked {
             if ranked.is_empty() {

@@ -290,6 +290,7 @@ it, so that the first person to reach the server cannot take it over.
 | `GET /api/v1/places?zoom=`, `GET /api/v1/places/photos?south=&west=&north=&east=` | The map: photos with EXIF GPS coordinates grouped by area for a zoom level (position, count, newest photo, dates, area), and the photos of one area; photos of locked albums are left out |
 | `GET /api/v1/sensitive`, `GET /api/v1/sensitive/status` | Photos to blur; the sensitive picture detector and its progress (jobs `install_sensitive_model`, `sensitive`) |
 | `GET /api/v1/ai`, `GET /api/v1/search?q=`, `GET /api/v1/similar?path=` | AI search in any language and "more like this" (jobs `install_model`, `index`) |
+| `GET /api/v1/ocr/status` | Text in photos (PaddleOCR v5, Latin scripts, on the server): models and progress (jobs `install_ocr_model`, `ocr`). Searches take `ocr:"word"` (or `ocr:word`, `text:...`) to find photos by the text they show, alone or with an ordinary search; the desktop gallery understands it too |
 | `GET /api/v1/duplicates`, `POST /api/v1/duplicates/{id}` | Near-duplicate pairs to review; keep one, the other, or both |
 | `GET`/`POST /api/v1/jobs`, `POST /api/v1/jobs/{id}/cancel\|pause\|resume` | Background jobs (import, simulate, verify, near-duplicate scan) with priorities and a history that survives restarts |
 | `GET /api/v1/events` | Live job progress and library changes (Server-Sent Events) |

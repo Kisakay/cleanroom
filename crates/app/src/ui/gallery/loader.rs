@@ -12,7 +12,7 @@ use eframe::egui;
 use cleanroom_core::catalog::{Catalog, CollectionCounts, MediaItem, Query};
 
 pub enum Request {
-    Items { id: u64, query: Query, keep_scroll: bool },
+    Items { id: u64, query: Box<Query>, keep_scroll: bool },
     Sidebar,
 }
 

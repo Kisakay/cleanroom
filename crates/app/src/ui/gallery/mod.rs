@@ -419,10 +419,13 @@ impl Gallery {
             }
         }
         let Some(loader) = &self.loader else { return };
+        // `ocr:"word"` tags look in the text read in the photos, in both modes.
+        let parsed = cleanroom_core::query::parse(self.search.trim());
         let mut query = Query {
             // Searching by content, the text is a description: the photos found are listed instead.
-            text: if self.by_content { String::new() } else { self.search.trim().to_string() },
+            text: if self.by_content { String::new() } else { parsed.rest.clone() },
             ranked: if self.by_content { self.ranked.clone() } else { None },
+            ocr: parsed.ocr,
             kind: KINDS[self.kind].1.map(str::to_string),
             camera: self.camera.clone(),
             oldest_first: self.oldest_first,
@@ -431,12 +434,13 @@ impl Gallery {
         };
         self.collection.apply(&mut query);
         self.items_request += 1;
-        loader.send(Request::Items { id: self.items_request, query, keep_scroll });
+        loader.send(Request::Items { id: self.items_request, query: Box::new(query), keep_scroll });
     }
 
     /// Searches the library for what the search field describes (see `content`).
     fn search_content(&mut self, ctx: &egui::Context) {
-        let text = self.search.trim().to_string();
+        // The description without its `ocr:` tags, which filter the results (see reload).
+        let text = cleanroom_core::query::parse(self.search.trim()).rest;
         let Some(library) = self.library.clone() else { return };
         if text.is_empty() {
             self.ranked = None;
@@ -1149,7 +1153,7 @@ impl Gallery {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             let search_id = egui::Id::new("gallery-search");
-            let hint = if self.by_content { "🔍  Describe a photo, then Enter" } else { "🔍  File name or camera" };
+            let hint = if self.by_content { "🔍  Describe a photo, then Enter" } else { "🔍  Name, camera, ocr:\"text\"" };
             let response = ui.add(egui::TextEdit::singleline(&mut self.search).id(search_id).desired_width(230.0)
                 .hint_text(hint).margin(egui::vec2(10.0, 8.0)));
             if response.changed() {
