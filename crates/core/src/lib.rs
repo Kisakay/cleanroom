@@ -6,6 +6,7 @@ pub mod imaging;
 pub mod logging;
 pub mod media;
 pub mod migrate;
+pub mod query;
 pub mod schema;
 pub mod sorter;
 pub mod thumbnails;

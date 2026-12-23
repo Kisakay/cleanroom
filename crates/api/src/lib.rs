@@ -140,6 +140,10 @@ pub enum JobKind {
     InstallSensitiveModel,
     /// Rate photos not rated yet for sensitive content, then apply the content rules.
     Sensitive,
+    /// Download the text recognition models (checked by SHA-256).
+    InstallOcrModel,
+    /// Read the text in photos not read yet, so a search can find them by a word they show (`ocr:"word"`).
+    Ocr,
 }
 
 /// `POST /api/v1/jobs`
@@ -207,6 +211,8 @@ impl JobKind {
             JobKind::Faces => "faces",
             JobKind::InstallSensitiveModel => "install_sensitive_model",
             JobKind::Sensitive => "sensitive",
+            JobKind::InstallOcrModel => "install_ocr_model",
+            JobKind::Ocr => "ocr",
         }
     }
 
@@ -222,6 +228,8 @@ impl JobKind {
             JobKind::Faces,
             JobKind::InstallSensitiveModel,
             JobKind::Sensitive,
+            JobKind::InstallOcrModel,
+            JobKind::Ocr,
         ]
             .into_iter().find(|kind| kind.as_str() == value)
     }
@@ -767,6 +775,20 @@ pub struct SensitiveStatus {
     pub scanned: i64,
     pub images: i64,
     pub sensitive: i64,
+}
+
+/// `GET /api/v1/ocr/status`: the text recognition models and how much of the library they have read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcrStatus {
+    pub available: bool,
+    pub installed: bool,
+    pub label: String,
+    pub licence: String,
+    pub size: u64,
+    /// Photos read so far, photos in all, and photos in which some text was found.
+    pub read: i64,
+    pub images: i64,
+    pub with_text: i64,
 }
 
 // --------------------------------------------------------------------------- people

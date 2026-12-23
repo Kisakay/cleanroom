@@ -218,6 +218,9 @@ impl Jobs {
                 if self.ai.sensitive.installed(&self.ai) {
                     follow.push(JobKind::Sensitive);
                 }
+                if crate::ocr::installed(&self.ai) {
+                    follow.push(JobKind::Ocr);
+                }
                 for kind in follow {
                     let request = JobRequest { kind, source: None, sensitivity: None, priority: -1 };
                     if let Err(error) = self.submit(request).await {
@@ -265,7 +268,7 @@ fn validate(request: &JobRequest) -> Result<(), String> {
             Ok(())
         }
         JobKind::Verify | JobKind::InstallModel | JobKind::Index | JobKind::InstallFaceModels | JobKind::Faces
-        | JobKind::InstallSensitiveModel | JobKind::Sensitive => Ok(()),
+        | JobKind::InstallSensitiveModel | JobKind::Sensitive | JobKind::InstallOcrModel | JobKind::Ocr => Ok(()),
         JobKind::Scan if request.sensitivity.as_deref() == Some("exact") => {
             Err("Searching for near-duplicates needs normal or large sensitivity".into())
         }
@@ -297,6 +300,10 @@ fn execute(context: &Context, job: &Job, callback: Callback, cancel: Flag, pause
         JobKind::Faces => {
             return crate::faces::scan(library, &context.store, &context.ai, &context.runtime, callback, cancel, pause)
         }
+        JobKind::InstallOcrModel => return crate::ocr::install(&context.ai, &context.runtime, callback, cancel),
+        JobKind::Ocr => {
+            return crate::ocr::scan(library, &context.store, &context.ai, &context.runtime, callback, cancel, pause)
+        }
         _ => {}
     }
     let options = SorterOptions {
@@ -321,7 +328,9 @@ fn execute(context: &Context, job: &Job, callback: Callback, cancel: Flag, pause
         JobKind::Verify => sorter.verify(false)?,
         JobKind::Scan => sorter.scan_library()?,
         JobKind::InstallModel | JobKind::Index | JobKind::InstallFaceModels | JobKind::Faces
-        | JobKind::InstallSensitiveModel | JobKind::Sensitive => unreachable!("handled above"),
+        | JobKind::InstallSensitiveModel | JobKind::Sensitive | JobKind::InstallOcrModel | JobKind::Ocr => {
+            unreachable!("handled above")
+        }
     };
     drop(sorter);
     if job.kind != JobKind::Simulate {

@@ -115,6 +115,28 @@ async fn suite(store: Store) {
     assert_eq!(order(cleanroom_api::AlbumSort::Name).await, ["b.jpg", "a.jpg", "c.mp4", "d.png"]);
     assert_eq!(order(cleanroom_api::AlbumSort::FileName).await, ["a.jpg", "b.jpg", "c.mp4", "d.png"]);
     assert_eq!(order(cleanroom_api::AlbumSort::Largest).await, ["c.mp4", "b.jpg", "a.jpg", "d.png"]);
+
+    // Text read in photos: what is left to read, then a search, case-insensitive, every term required.
+    assert_eq!(store.unread_ocr("ocr", 10).await.unwrap().len(), 3, "images only");
+    let texts = [("dedup/2024/07/a.jpg", "Boulangerie du Port\nOuvert le dimanche"), ("dedup/2023/01/b.jpg", "MENU 100% bio"),
+                 ("dedup/unknown-date/d.png", "")];
+    let texts: Vec<(String, String)> = texts.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
+    store.put_ocr("ocr", &texts, "2026-12-23T00:00:00Z").await.unwrap();
+    assert!(store.unread_ocr("ocr", 10).await.unwrap().is_empty());
+    assert_eq!(store.ocr_progress("ocr").await.unwrap(), (3, 3, 2));
+    let found = |terms: &[&str]| {
+        let store = &store;
+        let terms: Vec<String> = terms.iter().map(|t| t.to_string()).collect();
+        async move { store.ocr_matches(&terms, 10).await.unwrap() }
+    };
+    assert_eq!(found(&["boulangerie"]).await, ["dedup/2024/07/a.jpg"]);
+    assert_eq!(found(&["menu"]).await, ["dedup/2023/01/b.jpg"]);
+    assert_eq!(found(&["port", "dimanche"]).await, ["dedup/2024/07/a.jpg"]);
+    assert!(found(&["port", "menu"]).await.is_empty());
+    assert_eq!(found(&["100%"]).await, ["dedup/2023/01/b.jpg"], "% is a character, not a wildcard");
+    assert!(found(&["0%b"]).await.is_empty());
+    assert_eq!(store.ocr_text("dedup/2023/01/b.jpg").await.unwrap().as_deref(), Some("MENU 100% bio"));
+    assert_eq!(store.ocr_text("dedup/unknown-date/d.png").await.unwrap(), None);
     store.close().await;
 }
 

@@ -267,12 +267,47 @@ pub async fn search(State(state): State<Arc<AppState>>, caller: Caller, Query(qu
     if text.is_empty() || text.chars().count() > 300 {
         return Err(Failure(StatusCode::BAD_REQUEST, "Type a search of 1 to 300 characters".into()));
     }
+    // `ocr:"word"` looks in the text read in the photos (see crate::ocr).
+    let parsed = cleanroom_core::query::parse(&text);
+    if !parsed.ocr.is_empty() {
+        return Ok(Json(text_search(&state, &parsed, query.limit.unwrap_or(MAX_RESULTS), caller.user_id).await?));
+    }
     let worker = state.clone();
     let vector = tokio::task::spawn_blocking(move || worker.ai.with_embedder(|embedder| embedder.text(&text)))
         .await
         .map_err(|e| anyhow!("{e}"))?
         .map_err(not_ready)?;
     Ok(Json(rank(&state, vector, query.limit.unwrap_or(60), None, caller.user_id).await?))
+}
+
+/// Photos whose text contains every `ocr:` term, newest first; with words besides the tags, ordered by how well
+/// they match those words instead (when the search model is there).
+async fn text_search(state: &Arc<AppState>, parsed: &cleanroom_core::query::Parsed, limit: usize, user: i64)
+                     -> Result<SearchResults, Failure> {
+    let hidden = crate::albums::hidden_photos(state, user).await?;
+    let mut paths: Vec<String> = state.store.ocr_matches(&parsed.ocr, 5_000).await?;
+    paths.retain(|path| !hidden.contains(path));
+    let mut scores: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
+    if !parsed.rest.is_empty() && state.ai.installed() {
+        let worker = state.clone();
+        let words = parsed.rest.clone();
+        let vector = tokio::task::spawn_blocking(move || worker.ai.with_embedder(|embedder| embedder.text(&words))).await;
+        if let Ok(Ok(vector)) = vector {
+            let wanted: std::collections::HashSet<&String> = paths.iter().collect();
+            for (path, photo) in state.ai.vectors(&state.store).await?.iter() {
+                if wanted.contains(path) {
+                    scores.insert(path.clone(), cleanroom_ai::similarity(&vector, photo));
+                }
+            }
+            // Stable: photos without a vector keep their date order, after the scored ones.
+            paths.sort_by(|a, b| scores.get(b).unwrap_or(&f32::MIN).total_cmp(scores.get(a).unwrap_or(&f32::MIN)));
+        }
+    }
+    paths.truncate(limit.clamp(1, MAX_RESULTS));
+    let items = state.store.media_by_paths(&paths).await?;
+    let hits = items.into_iter().map(|item| SearchHit { score: scores.get(&item.path).copied().unwrap_or(1.0), item }).collect();
+    let (indexed, images) = state.store.index_progress(&state.ai.model()).await?;
+    Ok(SearchResults { hits, indexed, images })
 }
 
 #[derive(Deserialize)]

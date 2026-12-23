@@ -47,7 +47,7 @@ pub enum ServerAction {
     /// integrity check of the server library
     Verify,
     /// run a background job and follow it: install-model, index, install-face-models, faces,
-    /// install-sensitive-model, sensitive, scan, verify
+    /// install-sensitive-model, sensitive, install-ocr-model, ocr, scan, verify
     Run { job: String },
 }
 

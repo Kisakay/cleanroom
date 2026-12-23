@@ -10,6 +10,7 @@ pub mod auth;
 pub mod embeddings;
 pub mod events;
 pub mod people;
+pub mod ocr;
 pub mod places;
 pub mod rules;
 

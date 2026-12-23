@@ -7,6 +7,7 @@ pub mod ai;
 pub mod albums;
 pub mod apps;
 pub mod housekeeping;
+pub mod ocr;
 pub mod tiles;
 pub mod faces;
 pub mod media;
@@ -148,6 +149,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/labels", get(rules::labels).post(rules::create))
         .route("/api/v1/labels/{id}", get(rules::label).patch(rules::update).delete(rules::remove))
         .route("/api/v1/sensitive", get(rules::blurred_photos))
+        .route("/api/v1/ocr/status", get(ocr::status))
         .route("/api/v1/sensitive/status", get(rules::status))
         .route("/api/v1/faces", get(faces::status).delete(faces::erase))
         .route("/api/v1/faces/{id}/thumbnail", get(faces::thumbnail))
@@ -464,8 +466,12 @@ async fn submit_job(State(state): State<Arc<AppState>>, caller: Caller, Json(req
                     -> Result<(StatusCode, Json<Job>), Failure> {
     caller.require(match request.kind {
         JobKind::Import | JobKind::Simulate => Scope::Upload,
-        JobKind::Verify | JobKind::Scan | JobKind::Index | JobKind::Faces | JobKind::Sensitive => Scope::Organise,
-        JobKind::InstallModel | JobKind::InstallFaceModels | JobKind::InstallSensitiveModel => Scope::Admin,
+        JobKind::Verify | JobKind::Scan | JobKind::Index | JobKind::Faces | JobKind::Sensitive | JobKind::Ocr => {
+            Scope::Organise
+        }
+        JobKind::InstallModel | JobKind::InstallFaceModels | JobKind::InstallSensitiveModel | JobKind::InstallOcrModel => {
+            Scope::Admin
+        }
     })?;
     let job = state.jobs.submit(request).await.map_err(|message| Failure(StatusCode::BAD_REQUEST, message))?;
     Ok((StatusCode::ACCEPTED, Json(job)))
