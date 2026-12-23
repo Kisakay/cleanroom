@@ -92,13 +92,25 @@ fn read(ai: &Ai, pictures: &[Option<image::RgbImage>]) -> Result<Vec<String>> {
         *slot = Some(cleanroom_ai::ocr::Ocr::load(&ai.models, ai.threads)?);
     }
     let engine = slot.as_mut().expect("loaded above");
-    pictures
+    // One picture that fails (an error, or a panic in the engine) is logged and counted as showing no text: the
+    // scan goes on with the others.
+    Ok(pictures
         .iter()
-        .map(|picture| match picture {
-            Some(picture) => engine.text(picture),
-            None => Ok(String::new()),
+        .map(|picture| {
+            let Some(picture) = picture else { return String::new() };
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.text(picture))) {
+                Ok(Ok(text)) => text,
+                Ok(Err(error)) => {
+                    log::warn!("Could not read the text of a photo: {error:#}");
+                    String::new()
+                }
+                Err(_) => {
+                    log::warn!("Reading the text of a photo failed unexpectedly");
+                    String::new()
+                }
+            }
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(not(feature = "onnx"))]
